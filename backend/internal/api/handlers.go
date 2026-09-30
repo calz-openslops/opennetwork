@@ -59,6 +59,11 @@ func SetupRouter() *gin.Engine {
 		protected.POST("/settings/telegram", SaveTelegramSettings)
 		protected.POST("/settings/telegram/test", TestTelegramConnection)
 
+		// Mattermost Notification Routes
+		protected.GET("/settings/mattermost", GetMattermostSettings)
+		protected.POST("/settings/mattermost", SaveMattermostSettings)
+		protected.POST("/settings/mattermost/test", TestMattermostConnection)
+
 		// Database & History Routes
 		protected.GET("/settings/database", GetDatabaseStats)
 		protected.POST("/settings/database", SaveDatabaseSettings)

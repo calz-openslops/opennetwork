@@ -254,12 +254,23 @@ func calculateMbps(interfaceID int64, direction string, currentValue uint64, now
 
 // --- SUMMATION EXPERT ENGINE ---
 func evaluateAllAlerts(targets []MonitoredTarget) {
-	var botToken, chatID, enabledStr string
-	db.DB.QueryRow("SELECT value FROM settings WHERE key = 'telegram_bot_token'").Scan(&botToken)
-	db.DB.QueryRow("SELECT value FROM settings WHERE key = 'telegram_chat_id'").Scan(&chatID)
-	db.DB.QueryRow("SELECT value FROM settings WHERE key = 'telegram_enabled'").Scan(&enabledStr)
+	// 1. Fetch Telegram Settings
+	var tgToken, tgChatID, tgEnabled string
+	db.DB.QueryRow("SELECT value FROM settings WHERE key = 'telegram_bot_token'").Scan(&tgToken)
+	db.DB.QueryRow("SELECT value FROM settings WHERE key = 'telegram_chat_id'").Scan(&tgChatID)
+	db.DB.QueryRow("SELECT value FROM settings WHERE key = 'telegram_enabled'").Scan(&tgEnabled)
 
-	if enabledStr != "true" || botToken == "" || chatID == "" {
+	// 2. Fetch Mattermost Settings
+	var mmURL, mmChannel, mmEnabled string
+	db.DB.QueryRow("SELECT value FROM settings WHERE key = 'mattermost_webhook_url'").Scan(&mmURL)
+	db.DB.QueryRow("SELECT value FROM settings WHERE key = 'mattermost_channel'").Scan(&mmChannel)
+	db.DB.QueryRow("SELECT value FROM settings WHERE key = 'mattermost_enabled'").Scan(&mmEnabled)
+
+	isTgActive := tgEnabled == "true" && tgToken != "" && tgChatID != ""
+	isMmActive := mmEnabled == "true" && mmURL != ""
+
+	// Exit early only if BOTH notification providers are disabled or missing config
+	if !isTgActive && !isMmActive {
 		return
 	}
 
@@ -328,7 +339,7 @@ func evaluateAllAlerts(targets []MonitoredTarget) {
 					state.isAlerting = true
 					state.breachStartTime = time.Time{}
 					msg := formatTemplate(alertTpl, hostName, groupedPortNames, totalSpeed)
-					sendTelegramNotification(botToken, chatID, msg)
+					dispatchNotifications(msg, isTgActive, tgToken, tgChatID, isMmActive, mmURL, mmChannel)
 				}
 			} else {
 				state.breachStartTime = time.Time{}
@@ -341,7 +352,7 @@ func evaluateAllAlerts(targets []MonitoredTarget) {
 					state.isAlerting = false
 					state.recoveryStartTime = time.Time{}
 					msg := formatTemplate(recovTpl, hostName, groupedPortNames, totalSpeed)
-					sendTelegramNotification(botToken, chatID, msg)
+					dispatchNotifications(msg, isTgActive, tgToken, tgChatID, isMmActive, mmURL, mmChannel)
 				}
 			} else {
 				state.recoveryStartTime = time.Time{}
@@ -357,6 +368,15 @@ func formatTemplate(tpl, device, port string, speed float64) string {
 	return msg
 }
 
+func dispatchNotifications(msg string, isTgActive bool, tgToken, tgChatID string, isMmActive bool, mmURL, mmChannel string) {
+	if isTgActive {
+		go sendTelegramNotification(tgToken, tgChatID, msg)
+	}
+	if isMmActive {
+		go sendMattermostNotification(mmURL, mmChannel, msg)
+	}
+}
+
 func sendTelegramNotification(token, chatID, text string) {
 	url := fmt.Sprintf("https://api.telegram.org/bot%s/sendMessage", token)
 	payload := map[string]string{
@@ -366,4 +386,15 @@ func sendTelegramNotification(token, chatID, text string) {
 	}
 	body, _ := json.Marshal(payload)
 	http.Post(url, "application/json", bytes.NewBuffer(body))
+}
+
+func sendMattermostNotification(webhookURL, channel, text string) {
+	payload := map[string]string{
+		"text": text,
+	}
+	if channel != "" {
+		payload["channel"] = channel
+	}
+	body, _ := json.Marshal(payload)
+	http.Post(webhookURL, "application/json", bytes.NewBuffer(body))
 }

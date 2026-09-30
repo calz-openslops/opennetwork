@@ -33,10 +33,10 @@
             <span class="text-lg">🚨</span> Alert Rules
           </button>
 
-          <button @click="activeTab = 'telegram'" 
+          <button @click="activeTab = 'webhooks'" 
                   class="w-full text-left px-4 py-3 rounded-xl font-medium transition flex items-center gap-3 cursor-pointer"
-                  :class="activeTab === 'telegram' ? 'bg-blue-500/10 text-blue-400 border border-blue-500/20' : 'text-gray-400 hover:bg-white/5 hover:text-gray-200 border border-transparent'">
-            <span class="text-lg">✈️</span> Telegram Integration
+                  :class="activeTab === 'webhooks' ? 'bg-blue-500/10 text-blue-400 border border-blue-500/20' : 'text-gray-400 hover:bg-white/5 hover:text-gray-200 border border-transparent'">
+            <span class="text-lg">🪝</span> Webhook Integration
           </button>
 
           <button @click="activeTab = 'database'" 
@@ -314,11 +314,11 @@
             </div>
           </div>
 
-          <div v-if="activeTab === 'telegram'" class="animate-fade-in space-y-6">
+          <div v-if="activeTab === 'webhooks'" class="animate-fade-in space-y-6">
              <div class="bg-[#121826] border border-white/5 rounded-xl p-8 shadow-xl">
               <div class="mb-8 border-b border-white/5 pb-4 flex items-center gap-4">
-                <h3 class="text-2xl font-semibold text-white">Telegram Global Setup</h3>
-                <button v-if="!isEditingTelegram && currentUserRole !== 'guest'" @click="isEditingTelegram = true" 
+                <h3 class="text-2xl font-semibold text-white">Webhook Integrations</h3>
+                <button v-if="!isEditingWebhooks && currentUserRole !== 'guest'" @click="isEditingWebhooks = true" 
                         class="text-xs bg-white/10 hover:bg-white/20 text-gray-300 px-3 py-1 rounded-full transition cursor-pointer">
                   ✏️ Edit
                 </button>
@@ -327,44 +327,82 @@
               <div v-if="currentUserRole === 'guest'" class="flex flex-col items-center justify-center p-12 border border-white/5 bg-black/20 rounded-xl">
                 <span class="text-4xl mb-4">🔒</span>
                 <h4 class="text-lg font-bold text-white mb-1">Access Restricted</h4>
-                <p class="text-sm text-gray-400">Your role does not have permission to view or manage Telegram Bot secrets.</p>
+                <p class="text-sm text-gray-400">Your role does not have permission to view or manage Webhook secrets.</p>
               </div>
 
-              <div v-else class="space-y-6 max-w-3xl">
-                <div class="flex items-center gap-3 p-4 bg-blue-950/20 border border-blue-900/30 rounded-xl" :class="{'opacity-60 pointer-events-none': !isEditingTelegram}">
-                  <input type="checkbox" id="telegramEnabled" v-model="telegram.enabled" class="w-5 h-5 accent-blue-500 bg-gray-800 border-gray-600 rounded">
-                  <label for="telegramEnabled" class="text-base font-medium text-gray-200">Enable Global Telegram Alerts</label>
+              <div v-else class="space-y-10 max-w-3xl">
+                <!-- TELEGRAM SECTION -->
+                <div class="space-y-6">
+                  <div class="flex items-center gap-3 p-4 bg-blue-950/20 border border-blue-900/30 rounded-xl" :class="{'opacity-60 pointer-events-none': !isEditingWebhooks}">
+                    <input type="checkbox" id="telegramEnabled" v-model="telegram.enabled" class="w-5 h-5 accent-blue-500 bg-gray-800 border-gray-600 rounded">
+                    <label for="telegramEnabled" class="text-base font-medium text-gray-200 flex items-center gap-2">
+                      <svg class="w-5 h-5 text-blue-400" fill="currentColor" viewBox="0 0 24 24"><path d="M12 0C5.373 0 0 5.373 0 12s5.373 12 12 12 12-5.373 12-12S18.627 0 12 0zm5.894 8.221l-1.97 9.28c-.145.658-.537.818-1.084.508l-3-2.21-1.446 1.394c-.14.18-.357.295-.6.295-.002 0-.003 0-.005 0l.213-3.054 5.56-5.022c.24-.213-.054-.334-.373-.121l-6.869 4.326-2.96-.924c-.64-.203-.658-.64.135-.954l11.566-4.458c.538-.196 1.006.128.832.94z"/></svg>
+                      Enable Telegram Alerts
+                    </label>
+                  </div>
+
+                  <div class="space-y-5">
+                    <div>
+                      <label class="block text-xs font-bold uppercase text-gray-400 mb-2">Bot Token</label>
+                      <input type="text" v-model="telegram.bot_token" 
+                             :disabled="!isEditingWebhooks || !telegram.enabled"
+                             placeholder="e.g. 123456789:ABCdefGhIJKlmNoPQRstuVwxyZ" 
+                             class="w-full bg-black/40 border border-gray-700 rounded-lg p-3 text-white focus:border-blue-500 outline-none transition disabled:opacity-60 disabled:cursor-not-allowed">
+                    </div>
+                    <div>
+                      <label class="block text-xs font-bold uppercase text-gray-400 mb-2">Chat ID</label>
+                      <input type="text" v-model="telegram.chat_id" 
+                             :disabled="!isEditingWebhooks || !telegram.enabled"
+                             placeholder="e.g. 987654321" 
+                             class="w-full bg-black/40 border border-gray-700 rounded-lg p-3 text-white focus:border-blue-500 outline-none transition disabled:opacity-60 disabled:cursor-not-allowed">
+                    </div>
+                    <div class="flex justify-end">
+                       <button @click="testTelegramConnection" 
+                              :disabled="!telegram.enabled || !telegram.bot_token || !telegram.chat_id"
+                              class="px-4 py-2 bg-gray-700/50 hover:bg-gray-600 text-white text-sm rounded-lg font-medium transition disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer">
+                        Test Telegram
+                      </button>
+                    </div>
+                  </div>
                 </div>
 
-                <div class="space-y-5">
-                  <div>
-                    <label class="block text-xs font-bold uppercase text-gray-400 mb-2">Bot Token</label>
-                    <input type="text" v-model="telegram.bot_token" 
-                           :disabled="!isEditingTelegram || !telegram.enabled"
-                           placeholder="e.g. 123456789:ABCdefGhIJKlmNoPQRstuVwxyZ" 
-                           class="w-full bg-black/40 border border-gray-700 rounded-lg p-3 text-white focus:border-blue-500 outline-none transition disabled:opacity-60 disabled:cursor-not-allowed">
+                <div class="border-t border-white/5"></div>
+
+                <!-- MATTERMOST SECTION -->
+                <div class="space-y-6">
+                  <div class="flex items-center gap-3 p-4 bg-indigo-950/20 border border-indigo-900/30 rounded-xl" :class="{'opacity-60 pointer-events-none': !isEditingWebhooks}">
+                    <input type="checkbox" id="mattermostEnabled" v-model="mattermost.enabled" class="w-5 h-5 accent-indigo-500 bg-gray-800 border-gray-600 rounded">
+                    <label for="mattermostEnabled" class="text-base font-medium text-gray-200 flex items-center gap-2">
+                      <svg class="w-5 h-5 text-indigo-400" viewBox="0 0 24 24" fill="currentColor"><path d="M21.5 5.5l-8.5-5-8.5 5v8.5l8.5 5 8.5-5v-8.5z" opacity="0.2"/><path d="M12 21.35l-8.5-5V6.65l8.5-5 8.5 5v9.7l-8.5 5z" fill="none" stroke="currentColor" stroke-width="2"/><path d="M9 11v4h2v-4h2v4h2v-4a2 2 0 0 0-4 0h-2z" fill="currentColor"/></svg>
+                      Enable Mattermost Alerts
+                    </label>
                   </div>
-                  <div>
-                    <label class="block text-xs font-bold uppercase text-gray-400 mb-2">Chat ID</label>
-                    <input type="text" v-model="telegram.chat_id" 
-                           :disabled="!isEditingTelegram || !telegram.enabled"
-                           placeholder="e.g. 987654321" 
-                           class="w-full bg-black/40 border border-gray-700 rounded-lg p-3 text-white focus:border-blue-500 outline-none transition disabled:opacity-60 disabled:cursor-not-allowed">
+
+                  <div class="space-y-5">
+                    <div>
+                      <label class="block text-xs font-bold uppercase text-gray-400 mb-2">Mattermost Webhook URL</label>
+                      <input type="text" v-model="mattermost.webhook_url" 
+                             :disabled="!isEditingWebhooks || !mattermost.enabled"
+                             placeholder="https://your-mattermost-server.com/hooks/xxx-generatedkey-xxx" 
+                             class="w-full bg-black/40 border border-gray-700 rounded-lg p-3 text-white focus:border-indigo-500 outline-none transition disabled:opacity-60 disabled:cursor-not-allowed">
+                    </div>
+                    <div class="flex justify-end">
+                       <button @click="testMattermostConnection" 
+                              :disabled="!mattermost.enabled || !mattermost.webhook_url"
+                              class="px-4 py-2 bg-gray-700/50 hover:bg-gray-600 text-white text-sm rounded-lg font-medium transition disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer">
+                        Test Mattermost
+                      </button>
+                    </div>
                   </div>
                 </div>
 
                 <div class="pt-8 flex justify-end gap-3 border-t border-white/5 mt-8">
-                  <button @click="testTelegramConnection" 
-                          :disabled="!telegram.enabled || !telegram.bot_token || !telegram.chat_id"
-                          class="px-6 py-2.5 bg-gray-700/50 hover:bg-gray-600 text-white rounded-lg font-medium transition disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer">
-                    Test Connection
-                  </button>
-                  <button v-if="isEditingTelegram" @click="cancelTelegramEdit" class="px-6 py-2.5 bg-red-900/20 hover:bg-red-900/40 text-red-400 border border-red-500/30 rounded-lg font-medium transition cursor-pointer">
+                  <button v-if="isEditingWebhooks" @click="cancelWebhooksEdit" class="px-6 py-2.5 bg-red-900/20 hover:bg-red-900/40 text-red-400 border border-red-500/30 rounded-lg font-medium transition cursor-pointer">
                     Cancel
                   </button>
-                  <button v-if="isEditingTelegram" @click="saveTelegramSettings" 
+                  <button v-if="isEditingWebhooks" @click="saveWebhooksSettings" 
                           class="px-6 py-2.5 bg-blue-600 hover:bg-blue-500 text-white rounded-lg font-medium transition shadow-lg shadow-blue-500/20 cursor-pointer">
-                    Save Settings
+                    Save Webhook Settings
                   </button>
                 </div>
               </div>
@@ -519,7 +557,7 @@ const userForm = ref({ id: null, username: '', password: '', role: 'guest' })
 // --- EDIT STATE LOCKS ---
 const isEditingHost = ref(false)
 const isEditingAlerts = ref(false)
-const isEditingTelegram = ref(false)
+const isEditingWebhooks = ref(false)
 const isEditingDb = ref(false)
 
 const hostsList = ref([])
@@ -542,8 +580,9 @@ const isLoadingInterfaces = ref(false)
 const globalAlerts = ref([])
 const portCache = ref({}) 
 
-// --- TELEGRAM & DATABASE STATE ---
+// --- WEBHOOKS & DATABASE STATE ---
 const telegram = ref({ bot_token: '', chat_id: '', enabled: false })
+const mattermost = ref({ webhook_url: '', enabled: false })
 const dbSettings = ref({ retention_days: 7 }) 
 const isPurging = ref(false)
 
@@ -704,8 +743,8 @@ const deleteHost = async () => {
     
     if (res.ok) {
       alert("✅ Host deleted successfully!")
-      fetchHosts() // Refresh the sidebar list
-      resetFormForNew() // Clear the form
+      fetchHosts() 
+      resetFormForNew() 
     } else {
       const data = await res.json()
       alert(`❌ Failed to delete host: ${data.error || 'Unknown error'}`)
@@ -752,7 +791,7 @@ const saveHost = async () => {
 // ==========================================
 const createDefaultRule = () => ({
   host_id: '', 
-  ports: [''], // 👈 CHANGED: This is now an array!
+  ports: [''], 
   direction: 'download', 
   alert_threshold_mbps: 15, 
   alert_duration_mins: 5,
@@ -820,52 +859,71 @@ const saveAlerts = async () => {
 }
 
 // ==========================================
-// 5. TELEGRAM
+// 5. WEBHOOKS (TELEGRAM & MATTERMOST)
 // ==========================================
-const fetchTelegramSettings = async () => {
+const fetchWebhooksSettings = async () => {
   try {
-    const apiUrl = '/api/settings/telegram'
-    const res = await fetch(apiUrl, { headers: getAuthHeadersGet() })
-    if (res.ok) telegram.value = await res.json()
-  } catch (err) { console.error("Failed fetching telegram settings:", err) }
+    // Fetch Telegram
+    const tgRes = await fetch('/api/settings/telegram', { headers: getAuthHeadersGet() })
+    if (tgRes.ok) telegram.value = await tgRes.json()
+
+    // Fetch Mattermost
+    const mmRes = await fetch('/api/settings/mattermost', { headers: getAuthHeadersGet() })
+    if (mmRes.ok) mattermost.value = await mmRes.json()
+  } catch (err) { console.error("Failed fetching webhook settings:", err) }
 }
 
-const cancelTelegramEdit = () => {
-  fetchTelegramSettings() 
-  isEditingTelegram.value = false
+const cancelWebhooksEdit = () => {
+  fetchWebhooksSettings() 
+  isEditingWebhooks.value = false
 }
 
-const saveTelegramSettings = async () => {
+const saveWebhooksSettings = async () => {
   try {
-    const apiUrl = '/api/settings/telegram'
-    const res = await fetch(apiUrl, {
+    // Save Telegram
+    const tgRes = await fetch('/api/settings/telegram', {
       method: 'POST',
       headers: getAuthHeaders(),
       body: JSON.stringify(telegram.value)
     })
-    if (res.ok) {
-      alert("✅ Telegram settings saved successfully!")
-      isEditingTelegram.value = false
-      await fetchTelegramSettings() 
-    } else { alert("❌ Failed to save Telegram settings.") }
-  } catch (err) { console.error("Failed saving telegram settings:", err) }
+
+    // Save Mattermost
+    const mmRes = await fetch('/api/settings/mattermost', {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify(mattermost.value)
+    })
+
+    if (tgRes.ok && mmRes.ok) {
+      alert("✅ Webhook settings saved successfully!")
+      isEditingWebhooks.value = false
+      await fetchWebhooksSettings() 
+    } else { alert("❌ Failed to save some webhook settings.") }
+  } catch (err) { console.error("Failed saving webhook settings:", err) }
 }
 
 const testTelegramConnection = async () => {
   try {
-    const apiUrl = '/api/settings/telegram/test'
-    const res = await fetch(apiUrl, {
+    const res = await fetch('/api/settings/telegram/test', {
       method: 'POST',
       headers: getAuthHeaders(),
       body: JSON.stringify(telegram.value)
     })
-    if (res.ok) {
-      alert("🚀 Test message sent! Check your phone.")
-    } else {
-      const errData = await res.json()
-      alert(`❌ Test failed: ${errData.error || 'Check backend console logs'}`)
-    }
+    if (res.ok) alert("🚀 Telegram test message sent! Check your phone.")
+    else alert(`❌ Test failed. Check backend console logs.`)
   } catch (err) { console.error("Failed running telegram test:", err) }
+}
+
+const testMattermostConnection = async () => {
+  try {
+    const res = await fetch('/api/settings/mattermost/test', {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify(mattermost.value)
+    })
+    if (res.ok) alert("🚀 Mattermost test message sent! Check your channel.")
+    else alert(`❌ Test failed. Check backend console logs.`)
+  } catch (err) { console.error("Failed running mattermost test:", err) }
 }
 
 // ==========================================
@@ -901,61 +959,64 @@ const saveDbSettings = async () => {
       alert("✅ Database retention policy saved!")
       isEditingDb.value = false
     } else { alert("❌ Failed to save database settings.") }
-  } catch (err) { console.error("Failed saving database settings:", err) }
+  } catch (err) { console.error(err) }
 }
 
 const triggerManualPurge = async () => {
+  if (!confirm(`Are you sure you want to purge all data older than ${dbSettings.value.retention_days} days?`)) return
   isPurging.value = true
   try {
-    const apiUrl = '/api/settings/database/purge'
-    const res = await fetch(apiUrl, { 
+    const res = await fetch('/api/database/purge', {
       method: 'POST',
-      headers: getAuthHeaders(),
-      body: JSON.stringify({ retention_days: dbSettings.value.retention_days }) 
+      headers: getAuthHeaders()
     })
     if (res.ok) {
       const data = await res.json()
-      alert(`🧹 ${data.message}`)
+      alert(`✅ Purge complete! Removed ${data.deleted_records || 0} old records.`)
     } else { alert("❌ Failed to purge database.") }
   } catch (err) {
-    console.error("Failed triggering purge:", err)
-    alert("❌ Network error connecting to backend.")
-  } finally { isPurging.value = false }
+    console.error(err)
+    alert("❌ Error communicating with backend.")
+  } finally {
+    isPurging.value = false
+  }
 }
 
 // ==========================================
-// MOUNTING
+// LIFECYCLE
 // ==========================================
 onMounted(async () => {
-  await loadUserContext() 
+  await loadUserContext()
   fetchHosts()
   fetchAllAlerts()
-  fetchTelegramSettings()
+  fetchWebhooksSettings()
   fetchDbSettings()
-  fetchUsers() 
+  if (currentUserRole.value !== 'guest') fetchUsers()
 })
 </script>
 
-<style>
+<style scoped>
 .animate-fade-in {
-  animation: fadeIn 0.3s ease-in-out;
+  animation: fadeIn 0.3s ease-out forwards;
 }
+
 @keyframes fadeIn {
-  from { opacity: 0; transform: translateY(5px); }
+  from { opacity: 0; transform: translateY(10px); }
   to { opacity: 1; transform: translateY(0); }
 }
+
 .custom-scrollbar::-webkit-scrollbar {
   width: 6px;
 }
 .custom-scrollbar::-webkit-scrollbar-track {
-  background: rgba(255, 255, 255, 0.02);
-  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.05); 
+  border-radius: 4px;
 }
 .custom-scrollbar::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.1);
-  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.1); 
+  border-radius: 4px;
 }
 .custom-scrollbar::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.2);
+  background: rgba(16, 185, 129, 0.5); 
 }
 </style>
