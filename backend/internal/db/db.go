@@ -12,7 +12,8 @@ var DB *sql.DB
 // InitDB initializes the SQLite database and creates tables
 func InitDB(filepath string) {
 	var err error
-	DB, err = sql.Open("sqlite3", filepath)
+	// busy_timeout lets concurrent writers (SNMP poller + ping monitor) wait instead of failing with "database is locked"
+	DB, err = sql.Open("sqlite3", filepath+"?_busy_timeout=5000")
 	if err != nil {
 		log.Fatalf("Failed to connect to database: %v", err)
 	}
@@ -91,6 +92,53 @@ func createTables() {
 		config_json TEXT,
 		FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
 	);`
+
+	// 7. Device Monitor (Tool 2): ping monitors, heartbeats and status-change events
+	pingMonitorsTable := `
+	CREATE TABLE IF NOT EXISTS ping_monitors (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		name TEXT NOT NULL,
+		host TEXT NOT NULL,
+		interval_sec INTEGER NOT NULL DEFAULT 60,
+		retries INTEGER NOT NULL DEFAULT 1,
+		timeout_sec INTEGER NOT NULL DEFAULT 2,
+		notify INTEGER NOT NULL DEFAULT 1,
+		enabled INTEGER NOT NULL DEFAULT 1,
+		created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now'))
+	);`
+
+	pingHeartbeatsTable := `
+	CREATE TABLE IF NOT EXISTS ping_heartbeats (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		monitor_id INTEGER NOT NULL,
+		status INTEGER NOT NULL,
+		latency_ms REAL,
+		message TEXT,
+		timestamp TEXT NOT NULL,
+		FOREIGN KEY(monitor_id) REFERENCES ping_monitors(id) ON DELETE CASCADE
+	);
+	CREATE INDEX IF NOT EXISTS idx_ping_heartbeats_monitor_time ON ping_heartbeats(monitor_id, timestamp);`
+
+	pingEventsTable := `
+	CREATE TABLE IF NOT EXISTS ping_events (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		monitor_id INTEGER NOT NULL,
+		status INTEGER NOT NULL,
+		message TEXT,
+		timestamp TEXT NOT NULL,
+		FOREIGN KEY(monitor_id) REFERENCES ping_monitors(id) ON DELETE CASCADE
+	);
+	CREATE INDEX IF NOT EXISTS idx_ping_events_monitor_time ON ping_events(monitor_id, timestamp);`
+
+	for name, stmt := range map[string]string{
+		"ping_monitors":   pingMonitorsTable,
+		"ping_heartbeats": pingHeartbeatsTable,
+		"ping_events":     pingEventsTable,
+	} {
+		if _, err := DB.Exec(stmt); err != nil {
+			log.Fatalf("Error creating %s table: %v", name, err)
+		}
+	}
 
 	// Execute tables creation
 	_, err := DB.Exec(hostsTable)

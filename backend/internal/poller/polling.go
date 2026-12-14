@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"project-hermes/internal/db"
+	"opennetwork/internal/db"
 
 	"github.com/gosnmp/gosnmp"
 )

@@ -4,7 +4,7 @@ import (
 	"log"
 	"time"
 
-	"project-hermes/internal/db"
+	"opennetwork/internal/db"
 )
 
 // Start begins the daily background cleanup task
@@ -42,6 +42,16 @@ func RunCleanup() error {
 	if rowsAffected > 0 {
 		log.Printf("[Housekeeper] 🧹 Successfully purged %d old graph data points.", rowsAffected)
 	}
-	
+
+	// 3. Purge Device Monitor heartbeats with the same retention policy
+	pingResult, err := db.DB.Exec(`DELETE FROM ping_heartbeats WHERE timestamp < strftime('%Y-%m-%d %H:%M:%S', 'now', '-' || ? || ' days')`, daysStr)
+	if err != nil {
+		log.Printf("[Housekeeper Error] Failed to purge old ping heartbeats: %v", err)
+		return err
+	}
+	if n, _ := pingResult.RowsAffected(); n > 0 {
+		log.Printf("[Housekeeper] 🧹 Purged %d old device heartbeats.", n)
+	}
+
 	return nil
 }

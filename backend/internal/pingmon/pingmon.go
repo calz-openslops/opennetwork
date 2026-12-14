@@ -1,0 +1,279 @@
+// Package pingmon implements Tool 2 (Device Monitor): an Uptime-Kuma style
+// ICMP ping scheduler that records heartbeats, tracks UP/DOWN transitions
+// and sends notifications when a device goes offline or comes back online.
+package pingmon
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log"
+	"os/exec"
+	"regexp"
+	"strconv"
+	"sync"
+	"time"
+
+	"opennetwork/internal/db"
+	"opennetwork/internal/notify"
+)
+
+// Heartbeat status codes (same semantics as Uptime Kuma)
+const (
+	StatusDown    = 0
+	StatusUp      = 1
+	StatusPending = 2 // failing, but still within the retry budget
+	statusUnknown = -1
+)
+
+// TimeLayout is the UTC text format used for all ping timestamps in SQLite.
+const TimeLayout = "2006-01-02 15:04:05"
+
+var (
+	hostPattern    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.\-:_]*$`)
+	latencyPattern = regexp.MustCompile(`time[=<]\s*([\d.]+)\s*ms`)
+)
+
+// ValidHost guards against argument injection into the ping binary.
+func ValidHost(host string) bool {
+	return len(host) > 0 && len(host) <= 253 && hostPattern.MatchString(host)
+}
+
+// Ping sends a single ICMP echo using the system ping binary and returns the round-trip latency.
+func Ping(host string, timeoutSec int) (float64, error) {
+	if !ValidHost(host) {
+		return 0, errors.New("invalid host")
+	}
+	if timeoutSec < 1 {
+		timeoutSec = 1
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutSec+3)*time.Second)
+	defer cancel()
+
+	start := time.Now()
+	out, err := exec.CommandContext(ctx, "ping", "-c", "1", "-W", strconv.Itoa(timeoutSec), host).CombinedOutput()
+	if err != nil {
+		if ctx.Err() != nil {
+			return 0, errors.New("ping timed out")
+		}
+		if _, ok := err.(*exec.ExitError); ok {
+			return 0, errors.New("host unreachable (no reply)")
+		}
+		return 0, fmt.Errorf("ping failed: %v", err)
+	}
+	if m := latencyPattern.FindSubmatch(out); m != nil {
+		if v, perr := strconv.ParseFloat(string(m[1]), 64); perr == nil {
+			return v, nil
+		}
+	}
+	// Reply received but latency not parsable: fall back to wall clock
+	return float64(time.Since(start).Microseconds()) / 1000.0, nil
+}
+
+type monitor struct {
+	ID          int64
+	Name        string
+	Host        string
+	IntervalSec int
+	Retries     int
+	TimeoutSec  int
+	Notify      bool
+}
+
+type monitorState struct {
+	nextRun       time.Time
+	running       bool
+	failCount     int
+	lastStatus    int // last heartbeat status
+	lastImportant int // last confirmed UP/DOWN
+	lastChange    time.Time
+	initialized   bool
+}
+
+var (
+	mu     sync.Mutex
+	states = map[int64]*monitorState{}
+)
+
+// Start launches the scheduler loop.
+func Start() {
+	log.Println("Initializing Device Monitor (ping) engine...")
+	go func() {
+		ticker := time.NewTicker(1 * time.Second)
+		defer ticker.Stop()
+		for range ticker.C {
+			tick()
+		}
+	}()
+}
+
+// Trigger forces a monitor to be checked on the next tick and resets its in-memory state
+// (used after a monitor is created, edited or resumed).
+func Trigger(id int64) {
+	mu.Lock()
+	defer mu.Unlock()
+	delete(states, id)
+}
+
+func loadMonitors() ([]monitor, error) {
+	rows, err := db.DB.Query(`SELECT id, name, host, interval_sec, retries, timeout_sec, notify FROM ping_monitors WHERE enabled = 1`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var list []monitor
+	for rows.Next() {
+		var m monitor
+		var notifyInt int
+		if err := rows.Scan(&m.ID, &m.Name, &m.Host, &m.IntervalSec, &m.Retries, &m.TimeoutSec, &notifyInt); err != nil {
+			continue
+		}
+		m.Notify = notifyInt == 1
+		if m.IntervalSec < 10 {
+			m.IntervalSec = 10
+		}
+		list = append(list, m)
+	}
+	return list, nil
+}
+
+func tick() {
+	monitors, err := loadMonitors()
+	if err != nil {
+		log.Printf("[pingmon] failed to load monitors: %v", err)
+		return
+	}
+
+	now := time.Now()
+	active := map[int64]bool{}
+
+	mu.Lock()
+	for _, m := range monitors {
+		active[m.ID] = true
+		st, ok := states[m.ID]
+		if !ok {
+			st = &monitorState{lastStatus: statusUnknown, lastImportant: statusUnknown}
+			states[m.ID] = st
+		}
+		if st.running || now.Before(st.nextRun) {
+			continue
+		}
+		st.running = true
+		st.nextRun = now.Add(time.Duration(m.IntervalSec) * time.Second)
+		go check(m, st)
+	}
+	// Forget monitors that were deleted or paused
+	for id, st := range states {
+		if !active[id] && !st.running {
+			delete(states, id)
+		}
+	}
+	mu.Unlock()
+}
+
+// restoreState loads the last known status from the DB so restarts don't re-notify.
+func restoreState(m monitor, st *monitorState) {
+	var status int
+	var ts string
+	err := db.DB.QueryRow(`SELECT status, timestamp FROM ping_events WHERE monitor_id = ? ORDER BY timestamp DESC, id DESC LIMIT 1`, m.ID).Scan(&status, &ts)
+	if err == nil {
+		st.lastImportant = status
+		st.lastStatus = status
+		if t, perr := time.Parse(TimeLayout, ts); perr == nil {
+			st.lastChange = t
+		}
+	} else if err != sql.ErrNoRows {
+		log.Printf("[pingmon] restore state failed for %s: %v", m.Name, err)
+	}
+	st.initialized = true
+}
+
+func check(m monitor, st *monitorState) {
+	defer func() {
+		mu.Lock()
+		st.running = false
+		mu.Unlock()
+	}()
+
+	if !st.initialized {
+		restoreState(m, st)
+	}
+
+	latency, err := Ping(m.Host, m.TimeoutSec)
+	now := time.Now().UTC()
+
+	status := StatusUp
+	message := fmt.Sprintf("Reply in %.2f ms", latency)
+	var latencyVal interface{} = latency
+
+	if err != nil {
+		latencyVal = nil
+		message = err.Error()
+		st.failCount++
+		if st.lastImportant == StatusDown || st.failCount > m.Retries {
+			status = StatusDown
+		} else {
+			status = StatusPending
+		}
+	} else {
+		st.failCount = 0
+	}
+
+	if _, dbErr := db.DB.Exec(`INSERT INTO ping_heartbeats (monitor_id, status, latency_ms, message, timestamp) VALUES (?, ?, ?, ?, ?)`,
+		m.ID, status, latencyVal, message, now.Format(TimeLayout)); dbErr != nil {
+		log.Printf("[pingmon] failed to save heartbeat for %s: %v", m.Name, dbErr)
+	}
+	st.lastStatus = status
+
+	// Only confirmed UP/DOWN transitions are "important"
+	if status == StatusPending || status == st.lastImportant {
+		return
+	}
+
+	previous := st.lastImportant
+	previousChange := st.lastChange
+	st.lastImportant = status
+	st.lastChange = now
+
+	db.DB.Exec(`INSERT INTO ping_events (monitor_id, status, message, timestamp) VALUES (?, ?, ?, ?)`,
+		m.ID, status, message, now.Format(TimeLayout))
+
+	if !m.Notify {
+		return
+	}
+	// First-ever check: only alert if the device is already down
+	if previous == statusUnknown && status == StatusUp {
+		return
+	}
+
+	var msg string
+	if status == StatusDown {
+		msg = fmt.Sprintf("🔴 *opennetwork Device Monitor*\n*%s* (`%s`) is *OFFLINE*\nReason: %s\nTime: %s UTC",
+			m.Name, m.Host, message, now.Format(TimeLayout))
+	} else {
+		downFor := ""
+		if !previousChange.IsZero() {
+			downFor = fmt.Sprintf("\nDowntime: %s", humanDuration(now.Sub(previousChange)))
+		}
+		msg = fmt.Sprintf("🟢 *opennetwork Device Monitor*\n*%s* (`%s`) is back *ONLINE*\nLatency: %.2f ms%s",
+			m.Name, m.Host, latency, downFor)
+	}
+	notify.Dispatch(msg)
+	log.Printf("[pingmon] %s (%s) status changed -> %d", m.Name, m.Host, status)
+}
+
+func humanDuration(d time.Duration) string {
+	d = d.Round(time.Second)
+	h := int(d.Hours())
+	mnt := int(d.Minutes()) % 60
+	s := int(d.Seconds()) % 60
+	switch {
+	case h > 0:
+		return fmt.Sprintf("%dh %dm %ds", h, mnt, s)
+	case mnt > 0:
+		return fmt.Sprintf("%dm %ds", mnt, s)
+	default:
+		return fmt.Sprintf("%ds", s)
+	}
+}

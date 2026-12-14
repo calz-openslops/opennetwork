@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
-	"project-hermes/internal/db"
-	"project-hermes/internal/models"
+	"opennetwork/internal/db"
+	"opennetwork/internal/models"
 
 	"github.com/gin-gonic/gin"
 )

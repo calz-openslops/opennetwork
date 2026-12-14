@@ -3,7 +3,7 @@ package polling
 import (
 	"fmt"
 	"log"
-	"project-hermes/internal/db"
+	"opennetwork/internal/db"
 	"time"
 
 	"github.com/gosnmp/gosnmp"

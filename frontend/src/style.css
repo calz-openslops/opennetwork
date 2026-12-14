@@ -1,13 +1,112 @@
 @import "tailwindcss";
 
-@theme {
-  --color-hermes-bg: #06202B;
-  --color-hermes-text: #EEEEEE;
-  --color-hermes-accent: #FFAE6E;
+:root,
+[data-theme="dark"] {
+  /* Neon2 Night Mode (THEME.md) */
+  --text: #F3F4F4;
+  --background: #0B132B;
+  --primary: #8ae4ff;
+  --secondary: #9a2aea;
+  --accent: #00e0bb;
+
+  --theme-text: var(--text);
+  --theme-bg: var(--background);
+  --theme-primary: var(--primary);
+  --theme-primary-text: #8ae4ff;
+  --theme-primary-fg: #0B132B;
+  --theme-secondary: var(--secondary);
+  --theme-secondary-text: #c084fc;
+  --theme-accent: var(--accent);
+  --theme-accent-fg: #0B132B;
+
+  --theme-surface: #111c3a;
+  --theme-accent-text: #00e0bb;
+  --theme-surface-elevated: #172549;
+  --theme-input: #0d1631;
+  --theme-header-bg: rgba(11, 19, 43, 0.85);
+  --theme-border: rgba(138, 228, 255, 0.14);
+  --theme-border-subtle: rgba(243, 244, 244, 0.08);
+  --theme-muted: rgba(243, 244, 244, 0.68);
+  --theme-subtle: rgba(243, 244, 244, 0.46);
+  --theme-hover: rgba(138, 228, 255, 0.08);
+  color-scheme: dark;
 }
 
-/* Set the default background and text colors for the whole app */
+[data-theme="light"] {
+  /* Neon2 Light Mode (THEME.md) */
+  --text: #0a0a0a;
+  --background: #ededed;
+  --primary: #8ae4ff;
+  --secondary: #9a2aea;
+  --accent: #00e0bb;
+
+  --theme-text: var(--text);
+  --theme-bg: var(--background);
+  --theme-primary: var(--primary);
+  --theme-primary-text: #027499;
+  --theme-primary-fg: #0a0a0a;
+  --theme-secondary: var(--secondary);
+  --theme-secondary-text: #9a2aea;
+  --theme-accent: var(--accent);
+  --theme-accent-fg: #0a0a0a;
+
+  --theme-surface: #ffffff;
+  --theme-accent-text: #00927a;
+  --theme-surface-elevated: #f3f5f7;
+  --theme-input: #ffffff;
+  --theme-header-bg: rgba(237, 237, 237, 0.88);
+  --theme-border: rgba(10, 10, 10, 0.11);
+  --theme-border-subtle: rgba(10, 10, 10, 0.06);
+  --theme-muted: rgba(10, 10, 10, 0.64);
+  --theme-subtle: rgba(10, 10, 10, 0.46);
+  --theme-hover: rgba(10, 10, 10, 0.05);
+  color-scheme: light;
+}
+
+@theme inline {
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-heading: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-body: "Inter", ui-sans-serif, system-ui, sans-serif;
+
+  --text-sm: 0.750rem;
+  --text-base: 1rem;
+  --text-xl: 1.333rem;
+  --text-2xl: 1.777rem;
+  --text-3xl: 2.369rem;
+  --text-4xl: 3.158rem;
+  --text-5xl: 4.210rem;
+
+  --color-on-text: var(--theme-text);
+  --color-on-bg: var(--theme-bg);
+  --color-on-primary: var(--theme-primary);
+  --color-on-primary-text: var(--theme-primary-text);
+  --color-on-primary-fg: var(--theme-primary-fg);
+  --color-on-secondary: var(--theme-secondary);
+  --color-on-secondary-text: var(--theme-secondary-text);
+  --color-on-accent: var(--theme-accent);
+  --color-on-accent-fg: var(--theme-accent-fg);
+  --color-on-accent-text: var(--theme-accent-text);
+
+  --color-on-surface: var(--theme-surface);
+  --color-on-elevated: var(--theme-surface-elevated);
+  --color-on-input: var(--theme-input);
+  --color-on-border: var(--theme-border);
+  --color-on-border-subtle: var(--theme-border-subtle);
+  --color-on-muted: var(--theme-muted);
+  --color-on-subtle: var(--theme-subtle);
+  --color-on-hover: var(--theme-hover);
+}
+
 body {
-  background-color: var(--color-hermes-bg);
-  color: var(--color-hermes-text);
+  font-family: var(--font-body);
+  font-weight: 400;
+  background-color: var(--theme-bg);
+  color: var(--theme-text);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+h1, h2, h3, h4, h5, h6 {
+  font-family: var(--font-heading);
 }

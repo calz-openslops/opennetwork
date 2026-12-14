@@ -6,8 +6,8 @@ yarn-debug.log*
 yarn-error.log*
 
 # Go & Builds
-hermes-app
-hermes
+opennetwork-app
+opennetwork
 /backend/bin/
 *.exe
 *.test

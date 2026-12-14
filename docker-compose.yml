@@ -1,11 +1,11 @@
 services:
-  hermes-monitor:
+  opennetwork-monitor:
     build: .
-    container_name: hermes-network-monitor
+    container_name: opennetwork-monitor
     ports:
       - "8014:8014"
     volumes:
-      # This binds a local directory named 'data' on your real machine 
+      # This binds a local directory named 'data' on your real machine
       # to the container's safe directory, making your DB immortal!
       - ./data:/app/data
     restart: unless-stopped

@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"project-hermes/internal/db"
+	"opennetwork/internal/db"
 
 	"github.com/gin-gonic/gin"
 )
@@ -69,7 +69,7 @@ func TestTelegramConnection(c *gin.Context) {
 		return
 	}
 
-	err := sendTelegramMessage(req.BotToken, req.ChatID, "✅ *Hermes Bandwidth Monitor*\nTest connection successful! Your notification engine is online.")
+	err := sendTelegramMessage(req.BotToken, req.ChatID, "✅ *opennetwork*\nTest connection successful! Your notification engine is online.")
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to send message: " + err.Error()})
 		return

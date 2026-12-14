@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"project-hermes/internal/db"
-	"project-hermes/internal/models"
+	"opennetwork/internal/db"
+	"opennetwork/internal/models"
 	"strings"
 	"time"
 
@@ -78,6 +78,15 @@ func SetupRouter() *gin.Engine {
 		// NEW: Dashboard Configuration Routes
 		protected.GET("/dashboard", GetDashboardConfig)
 		protected.PUT("/dashboard", SaveDashboardConfig)
+
+		// Tool 2: Device Monitor (ping)
+		protected.GET("/pingmon/monitors", GetPingMonitors)
+		protected.POST("/pingmon/monitors", SavePingMonitor)
+		protected.GET("/pingmon/monitors/:id", GetPingMonitor)
+		protected.DELETE("/pingmon/monitors/:id", DeletePingMonitor)
+		protected.GET("/pingmon/monitors/:id/heartbeats", GetPingHeartbeats)
+		protected.POST("/pingmon/monitors/:id/toggle", TogglePingMonitor)
+		protected.POST("/pingmon/test", TestPing)
 
 	}
 
@@ -332,7 +341,7 @@ func DeleteUser(c *gin.Context) {
 }
 
 // ==============================================================================
-// CORE HERMES HANDLERS
+// CORE OPENNETWORK HANDLERS
 // ==============================================================================
 
 func getHosts(c *gin.Context) {
@@ -807,6 +816,13 @@ func PurgeMetrics(c *gin.Context) {
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to delete historical data"})
 		return
+	}
+
+	// Also purge Device Monitor heartbeats with the same policy
+	if req.RetentionDays <= 0 {
+		db.DB.Exec("DELETE FROM ping_heartbeats")
+	} else {
+		db.DB.Exec("DELETE FROM ping_heartbeats WHERE timestamp < strftime('%Y-%m-%d %H:%M:%S', 'now', ?)", fmt.Sprintf("-%d days", req.RetentionDays))
 	}
 
 	_, err = db.DB.Exec("VACUUM")

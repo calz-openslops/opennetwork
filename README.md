@@ -1,58 +1,50 @@
-# HERMES - Network Bandwidth Monitor
+# opennetwork - Network Bandwidth Monitor
 
-HERMES is a lightweight, self-hosted network bandwidth monitoring tool built with Go and Vue.js. It uses SNMP to poll your routers and switches, stores historical data in SQLite, and provides a sleek, customizable dashboard for visualization and alerting.
+**opennetwork** (part of the [openslops.com](https://openslops.com) product line) is a lightweight, self-hosted network bandwidth monitoring tool built with Go and Vue.js. It uses SNMP to poll your routers and switches, stores historical data in SQLite, and provides a sleek, customizable dashboard for visualization and alerting.
 
 ## ✨ Features
 
 *   **Multi-Host Support:** Monitor multiple routers/switches simultaneously.
 *   **SNMP v1, v2c, and v3 Support.**
-*   **Real-time Dashboard:** Beautiful, interactive charts showing download/upload speeds.
-*   **Customize Trigger:** Free Customize alert to webhook for high bandwidth usage. 
+*   **Real-time Dashboard:** Interactive charts showing download/upload speeds with Dark & Light theme support.
+*   **Customize Trigger:** Free custom alerts to webhooks (Telegram & Mattermost) for high bandwidth usage.
 *   **Per-User Persistent Layouts:** Each user account can customize their dashboard grid, time ranges, and monitored interfaces. These settings are saved securely to the database and load on any device.
-*   **Telegram Alerts:** Configure custom thresholds and durations to receive alert and recovery notifications directly via Telegram.
+*   **Telegram & Mattermost Alerts:** Configure custom thresholds and durations to receive alert and recovery notifications directly.
 *   **Docker Ready:** Easy deployment using Docker and Docker Compose.
 *   **Data Retention:** Configurable database purging to keep your SQLite file small.
 
-
-
-🚀 Quick Start (Using GitHub Packages / GHCR)
-If you prefer to pull the pre-built image directly from GitHub Packages, you can do so without downloading the source code.
+## 🚀 Quick Start (Docker)
 
 Open your terminal and run:
 ```bash
-mkdir hermes
-cd hermes
+mkdir opennetwork
+cd opennetwork
 
-# Pull the latest image from GHCR
-docker pull ghcr.io/dev-automizze/hermes:latest
+# Pull or build the image
+docker compose up -d --build
+```
 
-# Run the container with the correct port and volume mapping
+Or run directly with `docker run`:
+```bash
 docker run -d \
-  --name hermes-network-monitor \
+  --name opennetwork-monitor \
   -p 8014:8014 \
   -v ./data:/app/data \
   --restart unless-stopped \
-  ghcr.io/dev-automizze/hermes:latest
+  opennetwork:latest
 ```
 
-Once running, access the dashboard at http://<your-server-ip>:8014.
+Once running, access the dashboard at `http://<your-server-ip>:8014`.
 
-
-
-Alternative way with docker compose
-
-🚀Docker compose
+### Alternative: Docker Compose
 ```yaml
 services:
-  hermes-monitor:
-    # Use the pre-built image from GHCR
-    image: ghcr.io/dev-automizze/hermes:latest
-    container_name: hermes-network-monitor
+  opennetwork-monitor:
+    build: .
+    container_name: opennetwork-monitor
     ports:
       - "8014:8014"
     volumes:
-      # This binds a local directory named 'data' on your real machine 
-      # to the container's safe directory, making your DB immortal!
       - ./data:/app/data
     restart: unless-stopped
 ```
@@ -61,66 +53,56 @@ services:
 docker compose up -d
 ```
 
-#Login
+## 🔐 Default Login
 
-User: admin
+User: `admin`
 
-Pass: Hermes
+Pass: `opennetwork`
 
+> Note: Please change the default password after your first login.
 
-⚙️ Configuration Guide
-Adding Hosts and Interfaces
-Navigate to the Settings tab.
+## ⚙️ Configuration Guide
 
-Add a new Host with its IP address and SNMP Community String.
+### Adding Hosts and Interfaces
+1. Navigate to the **Settings** tab.
+2. Add a new Host with its IP address and SNMP Community String.
+3. Once added, the system will automatically discover its interfaces.
+4. Enable monitoring on the specific interfaces you want to track.
 
-Once added, the system will automatically discover its interfaces.
+### SNMP v3 Support Trick
+opennetwork uses a custom prefix to detect SNMP v3 authentication.
 
-Enable "Monitoring" on the specific interfaces you want to track.
+- For SNMP v2c or v1, simply enter your community string (e.g., `public`).
+- For SNMP v3, enter `v3:` followed by your SNMP v3 Username in the Community String box.
 
-SNMP v3 Support Trick
-HERMES uses a custom prefix to detect SNMP v3 authentication.
-
-For SNMP v2c or v1, simply enter your community string (e.g., public).
-
-For SNMP v3, enter v3: followed by your SNMP v3 Username in the Community String box.
-
-Example: v3:myv3username
+Example: `v3:myv3username`
 
 (Note: This implementation currently uses NoAuthNoPriv security level).
 
-Telegram Alerts
-Go to Settings -> Telegram.
+### Webhook Alerts
+Go to **Settings -> Webhook Integration** to configure Telegram (Bot Token and Chat ID) or Mattermost (Webhook URL).
 
-Enter your Bot Token and Chat ID.
+Go to **Settings -> Alert Rules** to create rules based on Host, Port, Direction (Upload/Download), and Thresholds (Mbps).
 
-Go to Settings -> Alerts to create rules based on Host, Port, Direction (Upload/Download), and Thresholds (Mbps).
+## 🛠️ Local Development
 
-
-🛠️ Local Development
 If you want to build the project from source:
 
 Backend (Go):
 ```bash
 cd backend
 go mod download
-go run cmd/hermes/main.go
+go run cmd/opennetwork/main.go
 ```
+
 Frontend (Vue 3 + Vite):
 ```bash
 cd frontend
 npm install
 npm run dev
 ```
-📦 Built With
-*Go - Backend logic, SNMP polling, and API.
-*Vue.js 3 - Frontend framework.
-*SQLite - Embedded database.
 
-No fking web coding here just Gemini and & Deepseek.
-
-
-
-
-
-
+## 📦 Built With
+* **Go** - Backend logic, SNMP polling, and API.
+* **Vue.js 3** - Frontend framework.
+* **SQLite** - Embedded database.

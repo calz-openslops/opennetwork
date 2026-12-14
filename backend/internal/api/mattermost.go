@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"project-hermes/internal/db"
+	"opennetwork/internal/db"
 
 	"github.com/gin-gonic/gin"
 )
@@ -69,7 +69,7 @@ func TestMattermostConnection(c *gin.Context) {
 		return
 	}
 
-	err := sendMattermostMessage(req.WebhookURL, req.Channel, "✅ **Hermes Bandwidth Monitor**\nTest connection successful! Your Mattermost integration is online.")
+	err := sendMattermostMessage(req.WebhookURL, req.Channel, "✅ **opennetwork**\nTest connection successful! Your Mattermost integration is online.")
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to send message: " + err.Error()})
 		return

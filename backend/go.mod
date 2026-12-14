@@ -1,4 +1,4 @@
-module project-hermes
+module opennetwork
 
 go 1.25.0
 
