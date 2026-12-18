@@ -6,8 +6,10 @@ yarn-debug.log*
 yarn-error.log*
 
 # Go & Builds
-opennetwork-app
-opennetwork
+/opennetwork-app
+/opennetwork
+/backend/opennetwork-app
+/backend/opennetwork
 /backend/bin/
 *.exe
 *.test
