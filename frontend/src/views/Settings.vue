@@ -77,14 +77,27 @@
               <div v-for="h in hostsList" :key="h.id" @click="selectHost(h)"
                    class="p-4 border rounded-xl cursor-pointer transition text-left backdrop-blur-sm"
                    :class="selectedHostId === h.id ? 'bg-on-primary/15 border-on-primary text-on-text shadow-lg shadow-on-primary/10' : 'bg-on-surface border-on-border hover:border-on-primary/40 text-on-muted'">
-                <div class="flex justify-between items-center">
+                <div class="flex justify-between items-center gap-2">
                   <span class="font-bold text-on-text block truncate max-w-[140px]">{{ h.name }}</span>
-                  <span class="text-sm font-bold uppercase px-2 py-0.5 rounded-full" 
+                  <span class="text-xs font-bold uppercase px-2 py-0.5 rounded-full shrink-0" 
                         :class="h.enabled ? 'bg-on-accent text-on-accent-fg' : 'bg-on-elevated text-on-subtle'">
                     {{ h.enabled ? 'Active' : 'Disabled' }}
                   </span>
                 </div>
-                <span class="text-sm text-on-muted block mt-1 font-mono">{{ h.ip }}</span>
+                <div class="flex items-center justify-between gap-2 mt-1.5">
+                  <span class="text-sm text-on-muted font-mono truncate">{{ h.ip }}</span>
+                  <div class="flex items-center gap-1.5 shrink-0">
+                    <span class="text-[11px] font-semibold px-1.5 py-0.5 rounded bg-on-elevated text-on-muted border border-on-border-subtle">
+                      {{ templateShortLabel(h.device_template) }}
+                    </span>
+                    <span class="text-[11px] font-mono font-bold uppercase px-1.5 py-0.5 rounded border"
+                          :class="(h.snmp_version || 'v2c') === 'v3'
+                            ? 'bg-on-secondary/15 text-on-secondary-text border-on-secondary/35'
+                            : 'bg-on-primary/12 text-on-primary-text border-on-primary/30'">
+                      {{ (h.snmp_version || 'v2c') === 'v3' ? 'v3' : 'v2c' }}
+                    </span>
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -102,54 +115,213 @@
                   </div>
                   
                   <div class="flex items-center gap-2 px-3 py-1 rounded-full border bg-on-elevated"
-                       :class="status === 'online' ? 'border-on-accent/60 text-on-text' : 
+                       :class="status === 'online' ? 'border-on-accent/60 text-on-accent-text' : 
                                status === 'offline' ? 'border-red-500/40 text-red-500' : 
+                               status === 'testing' ? 'border-on-primary/50 text-on-primary-text' :
                                'border-on-border text-on-muted'">
                     <span class="relative flex h-2.5 w-2.5">
-                      <span v-if="status === 'online'" class="animate-ping absolute inline-flex h-full w-full rounded-full bg-on-accent opacity-75"></span>
-                      <span class="relative inline-flex rounded-full h-2.5 w-2.5" :class="status === 'online' ? 'bg-on-accent' : status === 'offline' ? 'bg-red-500' : 'bg-on-subtle'"></span>
+                      <span v-if="status === 'online' || status === 'testing'" class="animate-ping absolute inline-flex h-full w-full rounded-full opacity-75" :class="status === 'online' ? 'bg-on-accent' : 'bg-on-primary'"></span>
+                      <span class="relative inline-flex rounded-full h-2.5 w-2.5" :class="status === 'online' ? 'bg-on-accent' : status === 'offline' ? 'bg-red-500' : status === 'testing' ? 'bg-on-primary' : 'bg-on-subtle'"></span>
                     </span>
                     <span class="text-sm font-bold uppercase tracking-wider">
-                      {{ status === 'online' ? 'Connected' : status === 'offline' ? 'Failed' : 'Not Tested' }}
+                      {{ status === 'online' ? 'Connected' : status === 'offline' ? 'Failed' : status === 'testing' ? 'Testing...' : 'Not Tested' }}
                     </span>
                   </div>
                 </div>
 
+                <div v-if="testDetails" class="mb-5 px-4 py-3 rounded-xl border text-sm"
+                     :class="status === 'online'
+                       ? 'bg-on-accent/10 border-on-accent/35 text-on-text'
+                       : 'bg-red-500/10 border-red-500/30 text-red-500'">
+                  <div v-if="status === 'online'">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span class="font-bold text-on-accent-text">SNMP Reply:</span>
+                        <span v-if="testDetails.sys_name" class="font-semibold ml-1.5">{{ testDetails.sys_name }}</span>
+                      </div>
+                      <div v-if="testDetails.detected_template" class="flex items-center gap-2 text-xs">
+                        <span class="px-2 py-0.5 rounded-full bg-on-primary/15 text-on-primary-text font-bold border border-on-primary/30">
+                          Detected: {{ templateShortLabel(testDetails.detected_template) }}
+                        </span>
+                        <button
+                          v-if="!isHostFormLocked && host.device_template !== testDetails.detected_template"
+                          type="button"
+                          @click="host.device_template = testDetails.detected_template"
+                          class="underline text-on-primary-text font-semibold cursor-pointer"
+                        >
+                          Use template
+                        </button>
+                      </div>
+                    </div>
+                    <p v-if="testDetails.sys_descr" class="text-xs text-on-muted mt-1 break-words">{{ testDetails.sys_descr }}</p>
+                  </div>
+                  <div v-else class="font-semibold break-words">{{ testDetails.error }}</div>
+                </div>
+
                 <form @submit.prevent="saveHost" class="space-y-5">
-                  <div class="grid grid-cols-1 md:grid-cols-2 gap-5">
-                    <div>
+                  <div class="grid grid-cols-1 md:grid-cols-12 gap-5">
+                    <div class="md:col-span-5">
                       <label class="block text-sm font-bold uppercase text-on-muted mb-1">Device Name</label>
-                      <input type="text" v-model="host.name" required placeholder="e.g. Mikrotik Home" 
-                             :disabled="(selectedHostId !== null && !isEditingHost) || currentUserRole === 'guest'"
+                      <input type="text" v-model="host.name" required placeholder="e.g. Mikrotik Core" 
+                             :disabled="isHostFormLocked"
                              class="w-full bg-on-input border border-on-border rounded-lg p-2.5 text-on-text focus:border-on-primary outline-none transition disabled:opacity-60 disabled:cursor-not-allowed">
                     </div>
+                    <div class="md:col-span-5">
+                      <label class="block text-sm font-bold uppercase text-on-muted mb-1">IP Address / Hostname</label>
+                      <input type="text" v-model="host.ip" required placeholder="192.168.88.1" 
+                             :disabled="isHostFormLocked"
+                             class="w-full bg-on-input border border-on-border rounded-lg p-2.5 text-on-text font-mono focus:border-on-primary outline-none transition disabled:opacity-60 disabled:cursor-not-allowed">
+                    </div>
+                    <div class="md:col-span-2">
+                      <label class="block text-sm font-bold uppercase text-on-muted mb-1">Port</label>
+                      <input type="number" v-model.number="host.snmp_port" min="1" max="65535" required placeholder="161"
+                             :disabled="isHostFormLocked"
+                             class="w-full bg-on-input border border-on-border rounded-lg p-2.5 text-on-text font-mono focus:border-on-primary outline-none transition disabled:opacity-60 disabled:cursor-not-allowed">
+                    </div>
+                  </div>
+
+                  <!-- Device Template & SNMP Version Row -->
+                  <div class="grid grid-cols-1 md:grid-cols-12 gap-5 items-start">
+                    <div class="md:col-span-5">
+                      <label class="block text-sm font-bold uppercase text-on-muted mb-2">SNMP Version</label>
+                      <div class="inline-flex bg-on-elevated p-1 rounded-xl border border-on-border-subtle gap-1"
+                           :class="{ 'opacity-60 pointer-events-none': isHostFormLocked }">
+                        <button
+                          type="button"
+                          @click="host.snmp_version = 'v2c'"
+                          class="px-4 py-1.5 rounded-lg text-sm font-bold transition cursor-pointer"
+                          :class="host.snmp_version === 'v2c'
+                            ? 'bg-on-primary text-on-primary-fg shadow-sm'
+                            : 'text-on-muted hover:text-on-text hover:bg-on-hover'"
+                        >
+                          SNMP v2c
+                        </button>
+                        <button
+                          type="button"
+                          @click="host.snmp_version = 'v3'"
+                          class="px-4 py-1.5 rounded-lg text-sm font-bold transition cursor-pointer"
+                          :class="host.snmp_version === 'v3'
+                            ? 'bg-on-primary text-on-primary-fg shadow-sm'
+                            : 'text-on-muted hover:text-on-text hover:bg-on-hover'"
+                        >
+                          SNMP v3
+                        </button>
+                      </div>
+                    </div>
+
+                    <div class="md:col-span-7">
+                      <label class="block text-sm font-bold uppercase text-on-muted mb-2">Device Template (CPU / RAM / Temp / Ports)</label>
+                      <select v-model="host.device_template" :disabled="isHostFormLocked"
+                              class="w-full bg-on-input border border-on-border rounded-lg p-2.5 text-on-text focus:border-on-primary outline-none transition disabled:opacity-60 disabled:cursor-not-allowed">
+                        <option v-for="tpl in deviceTemplates" :key="tpl.id" :value="tpl.id">
+                          {{ tpl.label }}
+                        </option>
+                      </select>
+                      <p class="text-xs text-on-subtle mt-1.5">
+                        {{ selectedTemplateDescription }}
+                      </p>
+                    </div>
+                  </div>
+
+                  <!-- SNMP v2c Fields -->
+                  <div v-if="host.snmp_version === 'v2c'" class="bg-on-elevated/60 border border-on-border-subtle rounded-xl p-4 space-y-3">
                     <div>
-                      <label class="block text-sm font-bold uppercase text-on-muted mb-1">IP Address</label>
-                      <input type="text" v-model="host.ip" required placeholder="172.10.10.1" 
-                             :disabled="(selectedHostId !== null && !isEditingHost) || currentUserRole === 'guest'"
+                      <label class="block text-sm font-bold uppercase text-on-muted mb-1">Community String</label>
+                      <input type="text" v-model="host.community" required placeholder="public" 
+                             :disabled="isHostFormLocked"
                              class="w-full bg-on-input border border-on-border rounded-lg p-2.5 text-on-text focus:border-on-primary outline-none transition disabled:opacity-60 disabled:cursor-not-allowed">
+                      <p class="text-xs text-on-subtle mt-1.5">
+                        Standard read-only community configured on your router, switch, or AP (UDP port {{ host.snmp_port || 161 }}).
+                      </p>
                     </div>
                   </div>
 
-                  <div>
-                    <label class="block text-sm font-bold uppercase text-on-muted mb-1">SNMP Community String</label>
-                    <input type="text" v-model="host.community" required placeholder="public" 
-                           :disabled="(selectedHostId !== null && !isEditingHost) || currentUserRole === 'guest'"
-                           class="w-full bg-on-input border border-on-border rounded-lg p-2.5 text-on-text focus:border-on-primary outline-none transition disabled:opacity-60 disabled:cursor-not-allowed">
-                    
-                    <p class="text-sm text-on-subtle mt-1.5">
-                      <span class="text-on-primary-text font-bold">Note:</span> opennetwork uses <strong>SNMP v2c</strong> (or <code class="text-on-text">v3:username</code>). Ensure SNMP is enabled on your target device.
-                    </p>
+                  <!-- SNMP v3 Fields -->
+                  <div v-else class="bg-on-elevated/60 border border-on-border-subtle rounded-xl p-4 space-y-4">
+                    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <div>
+                        <label class="block text-sm font-bold uppercase text-on-muted mb-1">SNMPv3 Username</label>
+                        <input type="text" v-model="host.snmp_v3_username" required placeholder="e.g. opennetwork-ro"
+                               :disabled="isHostFormLocked"
+                               class="w-full bg-on-input border border-on-border rounded-lg p-2.5 text-on-text focus:border-on-primary outline-none transition disabled:opacity-60 disabled:cursor-not-allowed">
+                      </div>
+                      <div>
+                        <label class="block text-sm font-bold uppercase text-on-muted mb-1">Security Level</label>
+                        <select v-model="host.snmp_v3_security_level" :disabled="isHostFormLocked"
+                                class="w-full bg-on-input border border-on-border rounded-lg p-2.5 text-on-text focus:border-on-primary outline-none transition disabled:opacity-60 disabled:cursor-not-allowed">
+                          <option value="noAuthNoPriv">noAuthNoPriv (Username only)</option>
+                          <option value="authNoPriv">authNoPriv (Authentication)</option>
+                          <option value="authPriv">authPriv (Authentication + Encryption)</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <!-- Auth Protocol & Password -->
+                    <div v-if="host.snmp_v3_security_level === 'authNoPriv' || host.snmp_v3_security_level === 'authPriv'"
+                         class="grid grid-cols-1 md:grid-cols-2 gap-4 pt-3 border-t border-on-border-subtle">
+                      <div>
+                        <label class="block text-sm font-bold uppercase text-on-muted mb-1">Auth Protocol</label>
+                        <select v-model="host.snmp_v3_auth_protocol" :disabled="isHostFormLocked"
+                                class="w-full bg-on-input border border-on-border rounded-lg p-2.5 text-on-text focus:border-on-primary outline-none transition disabled:opacity-60 disabled:cursor-not-allowed">
+                          <option value="SHA">SHA (SHA-1)</option>
+                          <option value="SHA256">SHA-256</option>
+                          <option value="SHA512">SHA-512</option>
+                          <option value="SHA384">SHA-384</option>
+                          <option value="SHA224">SHA-224</option>
+                          <option value="MD5">MD5</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label class="block text-sm font-bold uppercase text-on-muted mb-1">Auth Password</label>
+                        <div class="relative">
+                          <input :type="showV3Secrets ? 'text' : 'password'" v-model="host.snmp_v3_auth_password" required placeholder="Authentication passphrase"
+                                 :disabled="isHostFormLocked"
+                                 class="w-full bg-on-input border border-on-border rounded-lg p-2.5 pr-16 text-on-text focus:border-on-primary outline-none transition disabled:opacity-60 disabled:cursor-not-allowed">
+                          <button type="button" @click="showV3Secrets = !showV3Secrets"
+                                  class="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs font-bold uppercase text-on-muted hover:text-on-text cursor-pointer">
+                            {{ showV3Secrets ? 'Hide' : 'Show' }}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    <!-- Privacy Protocol & Password -->
+                    <div v-if="host.snmp_v3_security_level === 'authPriv'"
+                         class="grid grid-cols-1 md:grid-cols-2 gap-4 pt-3 border-t border-on-border-subtle">
+                      <div>
+                        <label class="block text-sm font-bold uppercase text-on-muted mb-1">Privacy Protocol</label>
+                        <select v-model="host.snmp_v3_priv_protocol" :disabled="isHostFormLocked"
+                                class="w-full bg-on-input border border-on-border rounded-lg p-2.5 text-on-text focus:border-on-primary outline-none transition disabled:opacity-60 disabled:cursor-not-allowed">
+                          <option value="AES">AES (AES-128)</option>
+                          <option value="AES256">AES-256</option>
+                          <option value="AES192">AES-192</option>
+                          <option value="DES">DES</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label class="block text-sm font-bold uppercase text-on-muted mb-1">Privacy Password</label>
+                        <div class="relative">
+                          <input :type="showV3Secrets ? 'text' : 'password'" v-model="host.snmp_v3_priv_password" required placeholder="Encryption passphrase"
+                                 :disabled="isHostFormLocked"
+                                 class="w-full bg-on-input border border-on-border rounded-lg p-2.5 pr-16 text-on-text focus:border-on-primary outline-none transition disabled:opacity-60 disabled:cursor-not-allowed">
+                          <button type="button" @click="showV3Secrets = !showV3Secrets"
+                                  class="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs font-bold uppercase text-on-muted hover:text-on-text cursor-pointer">
+                            {{ showV3Secrets ? 'Hide' : 'Show' }}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
                   </div>
 
-                  <div class="flex items-center gap-3 pt-2" :class="{'opacity-60 pointer-events-none': !isEditingHost || currentUserRole === 'guest'}">
+                  <div class="flex items-center gap-3 pt-2" :class="{'opacity-60 pointer-events-none': isHostFormLocked}">
                     <input type="checkbox" id="enabled" v-model="host.enabled" class="w-4 h-4 accent-on-primary rounded">
                     <label for="enabled" class="text-sm font-semibold text-on-text">Enable Polling Engine for this Host</label>
                   </div>
 
                   <div class="pt-4 flex flex-wrap justify-end gap-3 border-t border-on-border-subtle mt-4">
-                    <button type="button" @click="testConnection" class="px-4 py-2 bg-on-elevated hover:bg-on-hover border border-on-border text-on-text rounded-lg font-semibold transition cursor-pointer">
-                      Test Connection
+                    <button type="button" @click="testConnection" :disabled="status === 'testing' || !host.ip"
+                            class="px-4 py-2 bg-on-elevated hover:bg-on-hover border border-on-border text-on-text rounded-lg font-semibold transition cursor-pointer disabled:opacity-50">
+                      {{ status === 'testing' ? 'Testing SNMP...' : 'Test Connection' }}
                     </button>
                     <button v-if="isEditingHost && selectedHostId" type="button" @click="cancelHostEdit" class="px-4 py-2 bg-red-500/15 hover:bg-red-500/25 text-red-500 border border-red-500/30 rounded-lg font-semibold transition cursor-pointer">
                       Cancel
@@ -169,9 +341,9 @@
                       <h3 class="text-xl font-bold text-on-text">Network Interfaces</h3>
                       <p class="text-sm text-on-muted mt-1">Toggle which ports should be actively graphed on the Dashboard.</p>
                     </div>
-                    <button @click="fetchInterfaces(selectedHostId)" type="button" 
-                            class="px-3 py-2 bg-on-elevated hover:bg-on-hover text-on-text text-sm font-bold uppercase tracking-wider rounded-lg border border-on-border transition-colors shadow-sm cursor-pointer">
-                      Refresh Ports
+                    <button @click="refreshHostPorts" :disabled="isLoadingInterfaces" type="button" 
+                            class="px-3 py-2 bg-on-elevated hover:bg-on-hover text-on-text text-sm font-bold uppercase tracking-wider rounded-lg border border-on-border transition-colors shadow-sm cursor-pointer disabled:opacity-50">
+                      {{ isLoadingInterfaces ? 'Discovering...' : 'Refresh Ports' }}
                     </button>
                   </div>
 
@@ -555,11 +727,11 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { useDialog } from '../composables/useDialog'
 
 const dialog = useDialog()
-const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.0.5'
+const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.0.6'
 
 const props = defineProps({
   // 'bandwidth' = Tool 1 settings (hosts, alert rules); 'general' = shared settings
@@ -586,14 +758,58 @@ const isEditingDb = ref(false)
 const hostsList = ref([])
 const selectedHostId = ref(null)
 const status = ref('unknown')
+const testDetails = ref(null)
+const showV3Secrets = ref(false)
 
-const host = ref({
-  id: null, 
+const isHostFormLocked = computed(() => (selectedHostId.value !== null && !isEditingHost.value) || currentUserRole.value === 'guest')
+
+const deviceTemplates = ref([
+  { id: 'auto', label: 'Auto-Detect (Recommended)', vendor: 'Auto', description: 'Automatically identifies MikroTik, FortiGate, Cisco, UniFi, Ruijie, or TP-Link via SNMP.' },
+  { id: 'mikrotik', label: 'MikroTik (RouterOS)', vendor: 'MikroTik', description: 'RouterOS v6/v7 CPU, RAM, temperature gauges, and physical ports.' },
+  { id: 'fortigate', label: 'FortiGate (FortiOS)', vendor: 'Fortinet', description: 'FortiOS CPU, RAM, hardware thermal sensors, and ports.' },
+  { id: 'cisco', label: 'Cisco Switch (IOS / Catalyst)', vendor: 'Cisco', description: 'Cisco process CPU, memory pools, ENVMON/Entity temperature, and switch ports.' },
+  { id: 'unifi', label: 'UniFi AP (Ubiquiti)', vendor: 'Ubiquiti', description: 'UniFi CPU, RAM, temperature sensors, and ethernet/radio ports.' },
+  { id: 'ruijie', label: 'Ruijie Switch (RGOS)', vendor: 'Ruijie', description: 'Ruijie RGOS CPU, memory utilization, chassis temperature, and switch ports.' },
+  { id: 'tplink', label: 'TP-Link Switch (JetStream / Omada)', vendor: 'TP-Link', description: 'TP-Link SysMonitor CPU & RAM, Entity sensors, and switch ports.' },
+  { id: 'generic', label: 'Generic SNMP (Standard MIB)', vendor: 'Generic', description: 'Standard HOST-RESOURCES-MIB, UCD-SNMP-MIB, ENTITY-SENSOR-MIB, and IF-MIB.' }
+])
+
+const TEMPLATE_SHORT_LABELS = {
+  auto: 'Auto',
+  mikrotik: 'MikroTik',
+  fortigate: 'FortiGate',
+  cisco: 'Cisco',
+  unifi: 'UniFi',
+  ruijie: 'Ruijie',
+  tplink: 'TP-Link',
+  generic: 'Generic'
+}
+
+const templateShortLabel = (id) => TEMPLATE_SHORT_LABELS[id || 'auto'] || 'Auto'
+
+const selectedTemplateDescription = computed(() => {
+  const match = deviceTemplates.value.find(t => t.id === (host.value.device_template || 'auto'))
+  return match ? match.description : ''
+})
+
+const defaultHostForm = () => ({
+  id: null,
   name: '',
   ip: '',
-  community: '',
-  enabled: true
+  community: 'public',
+  enabled: true,
+  snmp_version: 'v2c',
+  snmp_port: 161,
+  snmp_v3_security_level: 'noAuthNoPriv',
+  snmp_v3_username: '',
+  snmp_v3_auth_protocol: 'SHA',
+  snmp_v3_auth_password: '',
+  snmp_v3_priv_protocol: 'AES',
+  snmp_v3_priv_password: '',
+  device_template: 'auto'
 })
+
+const host = ref(defaultHostForm())
 
 // --- INTERFACE MONITORING STATE ---
 const hostInterfaces = ref([])
@@ -774,7 +990,18 @@ const toggleInterface = async (iface) => {
 const selectHost = (target) => {
   selectedHostId.value = target.id
   status.value = 'unknown'
-  host.value = { ...target }
+  testDetails.value = null
+  showV3Secrets.value = false
+  host.value = {
+    ...defaultHostForm(),
+    ...target,
+    snmp_version: target.snmp_version || 'v2c',
+    snmp_port: target.snmp_port || 161,
+    snmp_v3_security_level: target.snmp_v3_security_level || 'noAuthNoPriv',
+    snmp_v3_auth_protocol: target.snmp_v3_auth_protocol || 'SHA',
+    snmp_v3_priv_protocol: target.snmp_v3_priv_protocol || 'AES',
+    device_template: target.device_template || 'auto'
+  }
   isEditingHost.value = false
   fetchInterfaces(target.id)
 }
@@ -813,17 +1040,73 @@ const deleteHost = async () => {
 const resetFormForNew = () => {
   selectedHostId.value = null
   status.value = 'unknown'
-  host.value = { id: null, name: '', ip: '', community: '', enabled: true }
+  testDetails.value = null
+  showV3Secrets.value = false
+  host.value = defaultHostForm()
   isEditingHost.value = true
 }
 
 const cancelHostEdit = () => {
   const original = hostsList.value.find(h => h.id === selectedHostId.value)
-  if (original) host.value = { ...original }
-  isEditingHost.value = false
+  if (original) selectHost(original)
+  else isEditingHost.value = false
 }
 
-const testConnection = async () => { status.value = 'online' }
+const testConnection = async () => {
+  status.value = 'testing'
+  testDetails.value = null
+  try {
+    const res = await fetch('/api/hosts/test', {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify(host.value)
+    })
+    const data = await res.json().catch(() => ({}))
+    if (res.ok && data.ok) {
+      status.value = 'online'
+      testDetails.value = {
+        sys_name: data.sys_name,
+        sys_descr: data.sys_descr,
+        detected_template: data.detected_template
+      }
+      const det = data.detected_template ? ` (${templateShortLabel(data.detected_template)})` : ''
+      dialog.toast.success('SNMP connection succeeded', `${data.sys_name || host.value.ip}${det}`)
+    } else {
+      status.value = 'offline'
+      const errMsg = data.error || 'SNMP target did not respond.'
+      testDetails.value = { error: errMsg }
+      dialog.toast.error('SNMP connection failed', errMsg)
+    }
+  } catch (err) {
+    status.value = 'offline'
+    testDetails.value = { error: 'Could not reach opennetwork backend.' }
+    dialog.toast.error('Network error', 'Could not reach backend to run SNMP test.')
+  }
+}
+
+const refreshHostPorts = async () => {
+  if (!selectedHostId.value) return
+  isLoadingInterfaces.value = true
+  try {
+    if (currentUserRole.value !== 'guest') {
+      const res = await fetch(`/api/hosts/${selectedHostId.value}/discover`, {
+        method: 'POST',
+        headers: getAuthHeaders()
+      })
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}))
+        dialog.toast.error('Port discovery failed', data.error || 'Check SNMP credentials and reachability.')
+      } else {
+        dialog.toast.success('Ports refreshed', 'SNMP interface discovery completed.')
+      }
+    }
+    await fetchInterfaces(selectedHostId.value)
+  } catch (err) {
+    console.error('Failed refreshing ports:', err)
+    dialog.toast.error('Network error', 'Could not trigger SNMP interface discovery.')
+    isLoadingInterfaces.value = false
+  }
+}
 
 const saveHost = async () => {
   const isUpdate = Boolean(selectedHostId.value)
@@ -834,15 +1117,18 @@ const saveHost = async () => {
       headers: getAuthHeaders(),
       body: JSON.stringify(host.value)
     })
+    const data = await res.json().catch(() => ({}))
     if (res.ok) {
       dialog.toast.success(
         isUpdate ? 'Host updated' : 'Host added',
-        `"${host.value.name}" saved and SNMP interface discovery started.`
+        `"${host.value.name}" (${host.value.snmp_version.toUpperCase()}) saved and SNMP interface discovery started.`
       )
       isEditingHost.value = false
       await fetchHosts()
+      const savedId = data.id || selectedHostId.value
+      const saved = hostsList.value.find(h => h.id === savedId)
+      if (saved) selectHost(saved)
     } else {
-      const data = await res.json().catch(() => ({}))
       dialog.toast.error('Failed to save host', data.error || 'Check device details and try again.')
     }
   } catch (err) {

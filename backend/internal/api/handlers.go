@@ -9,6 +9,10 @@ import (
 	"net/http"
 	"opennetwork/internal/db"
 	"opennetwork/internal/models"
+	"opennetwork/internal/poller"
+	"opennetwork/internal/snmpclient"
+	"opennetwork/internal/snmptemplate"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,7 +30,7 @@ func SetupRouter() *gin.Engine {
 		AllowOrigins:     []string{"*"},
 		AllowMethods:     []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
 		AllowHeaders:     []string{"Origin", "Content-Type", "Accept", "Authorization"},
-		ExposeHeaders:    []string{"Content-Length"},
+		ExposeHeaders:    []string{"Content-Length", "X-Window-Start", "X-Window-End", "X-Bucket-Seconds"},
 		AllowCredentials: false,
 	}))
 
@@ -46,8 +50,14 @@ func SetupRouter() *gin.Engine {
 		protected.GET("/metrics/:id", getMetrics)
 
 		// Host Management Routes
+		protected.GET("/templates", GetDeviceTemplates)
 		protected.GET("/hosts", getHosts)
 		protected.POST("/hosts", saveHost)
+		protected.POST("/hosts/test", testHostConnection)
+		protected.GET("/hosts/health", GetHostsHealth)
+		protected.GET("/hosts/:id/health", GetHostHealthHistory)
+		protected.POST("/hosts/:id/poll-health", PollHostHealthNow)
+		protected.POST("/hosts/:id/discover", discoverHostInterfaces)
 		protected.DELETE("/hosts/:id", DeleteHost)
 
 		// Alert Engine Routes (Assuming defined in alerts.go)
@@ -345,27 +355,34 @@ func DeleteUser(c *gin.Context) {
 // ==============================================================================
 
 func getHosts(c *gin.Context) {
-	rows, err := db.DB.Query("SELECT id, name, ip, community, enabled FROM hosts")
+	rows, err := db.DB.Query(`
+		SELECT id, name, ip, community, enabled,
+		       snmp_version, snmp_port,
+		       snmp_v3_security_level, snmp_v3_username,
+		       snmp_v3_auth_protocol, snmp_v3_auth_password,
+		       snmp_v3_priv_protocol, snmp_v3_priv_password,
+		       device_template
+		FROM hosts
+		ORDER BY id ASC`)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch hosts from database"})
 		return
 	}
 	defer rows.Close()
 
-	type HostResponse struct {
-		ID        int    `json:"id"`
-		Name      string `json:"name"`
-		IP        string `json:"ip"`
-		Community string `json:"community"`
-		Enabled   bool   `json:"enabled"`
-	}
-
-	var hosts []HostResponse
+	var hosts []models.Host
 
 	for rows.Next() {
-		var h HostResponse
+		var h models.Host
 		var enabledInt int
-		if err := rows.Scan(&h.ID, &h.Name, &h.IP, &h.Community, &enabledInt); err != nil {
+		if err := rows.Scan(
+			&h.ID, &h.Name, &h.IP, &h.Community, &enabledInt,
+			&h.SNMPVersion, &h.SNMPPort,
+			&h.SNMPV3SecurityLevel, &h.SNMPV3Username,
+			&h.SNMPV3AuthProtocol, &h.SNMPV3AuthPassword,
+			&h.SNMPV3PrivProtocol, &h.SNMPV3PrivPassword,
+			&h.DeviceTemplate,
+		); err != nil {
 			continue
 		}
 		h.Enabled = enabledInt == 1
@@ -373,10 +390,44 @@ func getHosts(c *gin.Context) {
 	}
 
 	if hosts == nil {
-		hosts = []HostResponse{}
+		hosts = []models.Host{}
 	}
 
 	c.JSON(http.StatusOK, hosts)
+}
+
+type hostPayload struct {
+	ID                  int64  `json:"id"`
+	Name                string `json:"name"`
+	IP                  string `json:"ip"`
+	Community           string `json:"community"`
+	Enabled             bool   `json:"enabled"`
+	SNMPVersion         string `json:"snmp_version"`
+	SNMPPort            int    `json:"snmp_port"`
+	SNMPV3SecurityLevel string `json:"snmp_v3_security_level"`
+	SNMPV3Username      string `json:"snmp_v3_username"`
+	SNMPV3AuthProtocol  string `json:"snmp_v3_auth_protocol"`
+	SNMPV3AuthPassword  string `json:"snmp_v3_auth_password"`
+	SNMPV3PrivProtocol  string `json:"snmp_v3_priv_protocol"`
+	SNMPV3PrivPassword  string `json:"snmp_v3_priv_password"`
+	DeviceTemplate      string `json:"device_template"`
+}
+
+func (p hostPayload) toSNMPConfig() snmpclient.Config {
+	cfg := snmpclient.Config{
+		IP:              p.IP,
+		Port:            p.SNMPPort,
+		Version:         p.SNMPVersion,
+		Community:       p.Community,
+		V3SecurityLevel: p.SNMPV3SecurityLevel,
+		V3Username:      p.SNMPV3Username,
+		V3AuthProtocol:  p.SNMPV3AuthProtocol,
+		V3AuthPassword:  p.SNMPV3AuthPassword,
+		V3PrivProtocol:  p.SNMPV3PrivProtocol,
+		V3PrivPassword:  p.SNMPV3PrivPassword,
+	}
+	cfg.Normalize()
+	return cfg
 }
 
 func saveHost(c *gin.Context) {
@@ -385,17 +436,37 @@ func saveHost(c *gin.Context) {
 		return
 	}
 
-	var req struct {
-		ID        int    `json:"id"` // <--- WE NOW CATCH THE ID
-		Name      string `json:"name" binding:"required"`
-		IP        string `json:"ip" binding:"required"`
-		Community string `json:"community" binding:"required"`
-		Enabled   bool   `json:"enabled"`
-	}
-
+	var req hostPayload
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid input data"})
 		return
+	}
+
+	req.Name = strings.TrimSpace(req.Name)
+	if req.Name == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Device name is required"})
+		return
+	}
+
+	cfg := req.toSNMPConfig()
+	if err := cfg.Validate(); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	// Clear fields that do not apply to the chosen version/security level
+	if cfg.Version == "v2c" {
+		cfg.V3Username = ""
+		cfg.V3AuthPassword = ""
+		cfg.V3PrivPassword = ""
+	} else {
+		cfg.Community = ""
+		if cfg.V3SecurityLevel == "noAuthNoPriv" {
+			cfg.V3AuthPassword = ""
+			cfg.V3PrivPassword = ""
+		} else if cfg.V3SecurityLevel == "authNoPriv" {
+			cfg.V3PrivPassword = ""
+		}
 	}
 
 	enabledInt := 0
@@ -403,21 +474,58 @@ func saveHost(c *gin.Context) {
 		enabledInt = 1
 	}
 
+	deviceTemplate := snmptemplate.NormalizeTemplate(req.DeviceTemplate)
+
 	var hostID int64
 
 	// If ID > 0, it's an UPDATE. Otherwise, it's a NEW host.
 	if req.ID > 0 {
-		_, err := db.DB.Exec("UPDATE hosts SET name=?, ip=?, community=?, enabled=? WHERE id=?",
-			req.Name, req.IP, req.Community, enabledInt, req.ID)
+		_, err := db.DB.Exec(`
+			UPDATE hosts
+			SET name=?, ip=?, community=?, enabled=?,
+			    snmp_version=?, snmp_port=?,
+			    snmp_v3_security_level=?, snmp_v3_username=?,
+			    snmp_v3_auth_protocol=?, snmp_v3_auth_password=?,
+			    snmp_v3_priv_protocol=?, snmp_v3_priv_password=?,
+			    device_template=?
+			WHERE id=?`,
+			req.Name, cfg.IP, cfg.Community, enabledInt,
+			cfg.Version, cfg.Port,
+			cfg.V3SecurityLevel, cfg.V3Username,
+			cfg.V3AuthProtocol, cfg.V3AuthPassword,
+			cfg.V3PrivProtocol, cfg.V3PrivPassword,
+			deviceTemplate,
+			req.ID)
 		if err != nil {
+			if strings.Contains(err.Error(), "UNIQUE") {
+				c.JSON(http.StatusConflict, gin.H{"error": "Another host already uses this IP address"})
+				return
+			}
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update host configuration"})
 			return
 		}
-		hostID = int64(req.ID)
+		hostID = req.ID
 	} else {
-		result, err := db.DB.Exec("INSERT INTO hosts (name, ip, community, enabled) VALUES (?, ?, ?, ?)",
-			req.Name, req.IP, req.Community, enabledInt)
+		result, err := db.DB.Exec(`
+			INSERT INTO hosts (
+				name, ip, community, enabled,
+				snmp_version, snmp_port,
+				snmp_v3_security_level, snmp_v3_username,
+				snmp_v3_auth_protocol, snmp_v3_auth_password,
+				snmp_v3_priv_protocol, snmp_v3_priv_password,
+				device_template
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			req.Name, cfg.IP, cfg.Community, enabledInt,
+			cfg.Version, cfg.Port,
+			cfg.V3SecurityLevel, cfg.V3Username,
+			cfg.V3AuthProtocol, cfg.V3AuthPassword,
+			cfg.V3PrivProtocol, cfg.V3PrivPassword,
+			deviceTemplate)
 		if err != nil {
+			if strings.Contains(err.Error(), "UNIQUE") {
+				c.JSON(http.StatusConflict, gin.H{"error": "A host with this IP address already exists"})
+				return
+			}
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to save new host configuration"})
 			return
 		}
@@ -429,15 +537,88 @@ func saveHost(c *gin.Context) {
 	}
 
 	go func() {
-		log.Printf("Spawning background SNMP interface discovery for %s (%s)...", req.Name, req.IP)
-		if err := discoverAndSaveInterfaces(hostID, req.IP, req.Community); err != nil {
+		log.Printf("Spawning background SNMP (%s / %s) discovery & initial health poll for %s (%s:%d)...", cfg.Version, deviceTemplate, req.Name, cfg.IP, cfg.Port)
+		if err := discoverAndSaveInterfaces(hostID, cfg); err != nil {
 			log.Printf("Background interface discovery failed for host %s: %v", req.Name, err)
 		} else {
 			log.Printf("Background interface discovery successfully complete for %s!", req.Name)
 		}
+		if req.Enabled {
+			if snap, err := snmptemplate.Collect(cfg, deviceTemplate); err == nil {
+				SaveHealthSnapshot(hostID, snap)
+			} else {
+				log.Printf("Initial health poll failed for host %s: %v", req.Name, err)
+			}
+		}
 	}()
 
-	c.JSON(http.StatusOK, gin.H{"message": "Host configuration saved and discovery started successfully"})
+	c.JSON(http.StatusOK, gin.H{"id": hostID, "message": "Host configuration saved and discovery started successfully"})
+}
+
+func testHostConnection(c *gin.Context) {
+	var req hostPayload
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": "Invalid input data"})
+		return
+	}
+
+	cfg := req.toSNMPConfig()
+	if err := cfg.Validate(); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": err.Error()})
+		return
+	}
+
+	sysName, sysDescr, sysObjectID, err := snmpclient.TestConnection(cfg)
+	if err != nil {
+		c.JSON(http.StatusOK, gin.H{"ok": false, "error": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"ok":                true,
+		"sys_name":          sysName,
+		"sys_descr":         sysDescr,
+		"sys_object_id":     sysObjectID,
+		"detected_template": snmptemplate.Detect(sysObjectID, sysDescr),
+	})
+}
+
+func discoverHostInterfaces(c *gin.Context) {
+	if c.GetString("role") == "guest" {
+		c.JSON(http.StatusForbidden, gin.H{"error": "Read-only access"})
+		return
+	}
+
+	hostID, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid host ID"})
+		return
+	}
+
+	var name string
+	var cfg snmpclient.Config
+	err = db.DB.QueryRow(`
+		SELECT name, ip, community, snmp_version, snmp_port,
+		       snmp_v3_security_level, snmp_v3_username,
+		       snmp_v3_auth_protocol, snmp_v3_auth_password,
+		       snmp_v3_priv_protocol, snmp_v3_priv_password
+		FROM hosts WHERE id = ?`, hostID).Scan(
+		&name, &cfg.IP, &cfg.Community, &cfg.Version, &cfg.Port,
+		&cfg.V3SecurityLevel, &cfg.V3Username,
+		&cfg.V3AuthProtocol, &cfg.V3AuthPassword,
+		&cfg.V3PrivProtocol, &cfg.V3PrivPassword,
+	)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Host not found"})
+		return
+	}
+
+	if err := discoverAndSaveInterfaces(hostID, cfg); err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"error": fmt.Sprintf("SNMP discovery failed for %s: %v", name, err)})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"message": "Interfaces discovered successfully"})
 }
 
 func DeleteHost(c *gin.Context) {
@@ -455,8 +636,9 @@ func DeleteHost(c *gin.Context) {
 		return
 	}
 
-	// 2. Cleanup: Delete all associated interfaces so they don't get left behind as ghosts
+	// 2. Cleanup: Delete all associated interfaces and health metrics
 	_, _ = db.DB.Exec("DELETE FROM interfaces WHERE host_id = ?", id)
+	_, _ = db.DB.Exec("DELETE FROM host_health_metrics WHERE host_id = ?", id)
 
 	c.JSON(http.StatusOK, gin.H{"message": "Host deleted successfully"})
 }
@@ -534,12 +716,39 @@ func updateInterface(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"message": "Interface updated successfully"})
 }
 
+// parseFlexibleDuration supports Go durations (5m, 1h, 24h) as well as day suffixes (1d, 7d, 30d).
+func parseFlexibleDuration(raw string) (time.Duration, bool) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if strings.HasSuffix(s, "d") {
+		daysStr := strings.TrimSuffix(s, "d")
+		days, err := strconv.Atoi(daysStr)
+		if err == nil && days > 0 && days <= 365 {
+			return time.Duration(days) * 24 * time.Hour, true
+		}
+		return 0, false
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil || d <= 0 {
+		return 0, false
+	}
+	return d, true
+}
+
 func getMetrics(c *gin.Context) {
 	interfaceID := c.Param("id")
-	durationStr := c.DefaultQuery("duration", "5m")
+	durationStr := c.DefaultQuery("duration", "1h")
+	isLivePoll := c.Query("live") == "1"
 
 	var startTime, endTime time.Time
 	isCustom := durationStr == "custom"
+
+	// When LIVE mode or a fast refresh interval (< 60s) requests fresh data,
+	// perform a quick rate-limited SNMP poll for this interface before reading.
+	if isLivePoll && !isCustom {
+		if ifaceID, err := strconv.ParseInt(interfaceID, 10, 64); err == nil {
+			_ = poller.PollInterfaceNow(ifaceID)
+		}
+	}
 
 	if isCustom {
 		startStr := c.Query("start")
@@ -548,58 +757,75 @@ func getMetrics(c *gin.Context) {
 		var errStart, errEnd error
 		startTime, errStart = time.Parse(time.RFC3339, startStr)
 		if errStart != nil {
-			startTime, errStart = time.Parse("2006-01-02T15:04", startStr)
+			startTime, errStart = time.ParseInLocation("2006-01-02T15:04", startStr, time.UTC)
 		}
 
 		endTime, errEnd = time.Parse(time.RFC3339, endStr)
 		if errEnd != nil {
-			endTime, errEnd = time.Parse("2006-01-02T15:04", endStr)
+			endTime, errEnd = time.ParseInLocation("2006-01-02T15:04", endStr, time.UTC)
 		}
 
-		if errStart != nil || errEnd != nil {
+		if errStart != nil || errEnd != nil || !endTime.After(startTime) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid custom date-time parameters"})
 			return
 		}
+		startTime = startTime.UTC()
+		endTime = endTime.UTC()
 	} else {
-		duration, err := time.ParseDuration(durationStr)
-		if err != nil {
-			duration = 5 * time.Minute
+		duration, ok := parseFlexibleDuration(durationStr)
+		if !ok {
+			duration = time.Hour
 		}
-		endTime = time.Now()
+		endTime = time.Now().UTC()
 		startTime = endTime.Add(-duration)
 	}
 
 	timeDiff := endTime.Sub(startTime)
+	startSQL := startTime.Format("2006-01-02 15:04:05")
+	endSQL := endTime.Format("2006-01-02 15:04:05")
 
+	// Zabbix-style adaptive bucketing so multi-day windows remain crisp and fast
+	var bucketSec int
 	var query string
-	var rows interface{}
-	var queryErr error
-
-	if isCustom && timeDiff > 24*time.Hour {
+	switch {
+	case timeDiff > 7*24*time.Hour:
+		bucketSec = 3600 // 1-hour buckets
 		query = `
-			SELECT AVG(download_mbps) as download_mbps, AVG(upload_mbps) as upload_mbps, 
-			       strftime('%Y-%m-%dT%H:00:00Z', timestamp) as grouped_time
-			FROM metrics 
-			WHERE interface_id = ? AND timestamp >= ? AND timestamp <= ?
+			SELECT AVG(download_mbps) AS download_mbps, AVG(upload_mbps) AS upload_mbps,
+			       strftime('%Y-%m-%dT%H:00:00Z', datetime(timestamp)) AS grouped_time
+			FROM metrics
+			WHERE interface_id = ?
+			  AND datetime(timestamp) >= datetime(?)
+			  AND datetime(timestamp) <= datetime(?)
 			GROUP BY grouped_time
 			ORDER BY grouped_time ASC`
-
-		rows, queryErr = db.DB.Query(query, interfaceID, startTime, endTime)
-	} else {
+	case timeDiff > 24*time.Hour:
+		bucketSec = 900 // 15-minute buckets
 		query = `
-			SELECT download_mbps, upload_mbps, timestamp 
-			FROM metrics 
-			WHERE interface_id = ? AND timestamp >= ? AND timestamp <= ?
-			ORDER BY timestamp ASC`
-
-		rows, queryErr = db.DB.Query(query, interfaceID, startTime, endTime)
+			SELECT AVG(download_mbps) AS download_mbps, AVG(upload_mbps) AS upload_mbps,
+			       strftime('%Y-%m-%dT%H:', datetime(timestamp)) || printf('%02d', (CAST(strftime('%M', datetime(timestamp)) AS INTEGER) / 15) * 15) || ':00Z' AS grouped_time
+			FROM metrics
+			WHERE interface_id = ?
+			  AND datetime(timestamp) >= datetime(?)
+			  AND datetime(timestamp) <= datetime(?)
+			GROUP BY grouped_time
+			ORDER BY grouped_time ASC`
+	default:
+		bucketSec = 0 // raw samples
+		query = `
+			SELECT download_mbps, upload_mbps, timestamp
+			FROM metrics
+			WHERE interface_id = ?
+			  AND datetime(timestamp) >= datetime(?)
+			  AND datetime(timestamp) <= datetime(?)
+			ORDER BY datetime(timestamp) ASC`
 	}
 
+	dbRows, queryErr := db.DB.Query(query, interfaceID, startSQL, endSQL)
 	if queryErr != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to query historical metrics"})
 		return
 	}
-	dbRows := rows.(*sql.Rows)
 	defer dbRows.Close()
 
 	type MetricResponse struct {
@@ -617,15 +843,9 @@ func getMetrics(c *gin.Context) {
 			continue
 		}
 
-		switch v := rawTimestamp.(type) {
-		case time.Time:
-			m.Timestamp = v.Format(time.RFC3339)
-		case string:
-			m.Timestamp = v
-		case []byte:
-			m.Timestamp = string(v)
-		default:
-			m.Timestamp = time.Now().Format(time.RFC3339)
+		m.Timestamp = formatRawTimestamp(rawTimestamp)
+		if m.Timestamp == "" {
+			continue
 		}
 
 		metrics = append(metrics, m)
@@ -635,35 +855,19 @@ func getMetrics(c *gin.Context) {
 		metrics = []MetricResponse{}
 	}
 
+	c.Header("X-Window-Start", startTime.Format(time.RFC3339))
+	c.Header("X-Window-End", endTime.Format(time.RFC3339))
+	c.Header("X-Bucket-Seconds", strconv.Itoa(bucketSec))
 	c.JSON(http.StatusOK, metrics)
 }
 
-func discoverAndSaveInterfaces(hostID int64, ip, community string) error {
-	isV3 := strings.HasPrefix(community, "v3:")
-	authName := strings.TrimPrefix(community, "v3:")
-
-	agent := &gosnmp.GoSNMP{
-		Target:         ip,
-		Port:           161,
-		Timeout:        time.Duration(10) * time.Second,
-		Retries:        3,
-		MaxRepetitions: 10,
-	}
-
-	if isV3 {
-		agent.Version = gosnmp.Version3
-		agent.MsgFlags = gosnmp.NoAuthNoPriv
-		agent.SecurityModel = gosnmp.UserSecurityModel
-		agent.SecurityParameters = &gosnmp.UsmSecurityParameters{
-			UserName: authName,
-		}
-	} else {
-		agent.Version = gosnmp.Version2c
-		agent.Community = authName
-	}
-
-	err := agent.Connect()
+func discoverAndSaveInterfaces(hostID int64, cfg snmpclient.Config) error {
+	agent, err := snmpclient.Build(cfg, 10*time.Second, 3)
 	if err != nil {
+		return err
+	}
+
+	if err := agent.Connect(); err != nil {
 		return err
 	}
 	defer agent.Conn.Close()
@@ -672,31 +876,42 @@ func discoverAndSaveInterfaces(hostID int64, ip, community string) error {
 		Index string
 		Name  string
 	}
-	var discoveredPorts []DiscoveredPort
 
-	err = agent.Walk(".1.3.6.1.2.1.31.1.1.1.1", func(pdu gosnmp.SnmpPDU) error {
-		oidParts := strings.Split(pdu.Name, ".")
-		indexStr := oidParts[len(oidParts)-1]
+	walkPorts := func(baseOID string) ([]DiscoveredPort, error) {
+		var ports []DiscoveredPort
+		err := agent.Walk(baseOID, func(pdu gosnmp.SnmpPDU) error {
+			oidParts := strings.Split(pdu.Name, ".")
+			indexStr := oidParts[len(oidParts)-1]
 
-		var name string
-		switch pdu.Type {
-		case gosnmp.OctetString:
-			name = string(pdu.Value.([]byte))
-		default:
-			name = fmt.Sprintf("Interface-%s", indexStr)
+			var name string
+			switch pdu.Type {
+			case gosnmp.OctetString:
+				name = string(pdu.Value.([]byte))
+			default:
+				name = fmt.Sprintf("Interface-%s", indexStr)
+			}
+
+			name = strings.TrimSpace(name)
+			if name == "" {
+				name = fmt.Sprintf("Port-%s", indexStr)
+			}
+
+			ports = append(ports, DiscoveredPort{Index: indexStr, Name: name})
+			return nil
+		})
+		return ports, err
+	}
+
+	// Prefer IF-MIB::ifName; fall back to IF-MIB::ifDescr for devices that omit ifName
+	discoveredPorts, err := walkPorts(".1.3.6.1.2.1.31.1.1.1.1")
+	if err != nil || len(discoveredPorts) == 0 {
+		fallbackPorts, fbErr := walkPorts(".1.3.6.1.2.1.2.2.1.2")
+		if fbErr == nil && len(fallbackPorts) > 0 {
+			discoveredPorts = fallbackPorts
+			err = nil
+		} else if err != nil {
+			return err
 		}
-
-		name = strings.TrimSpace(name)
-		if name == "" {
-			name = fmt.Sprintf("Port-%s", indexStr)
-		}
-
-		discoveredPorts = append(discoveredPorts, DiscoveredPort{Index: indexStr, Name: name})
-		return nil
-	})
-
-	if err != nil {
-		return err
 	}
 
 	tx, err := db.DB.Begin()
@@ -818,11 +1033,13 @@ func PurgeMetrics(c *gin.Context) {
 		return
 	}
 
-	// Also purge Device Monitor heartbeats with the same policy
+	// Also purge Device Monitor heartbeats and host health metrics with the same policy
 	if req.RetentionDays <= 0 {
 		db.DB.Exec("DELETE FROM ping_heartbeats")
+		db.DB.Exec("DELETE FROM host_health_metrics")
 	} else {
 		db.DB.Exec("DELETE FROM ping_heartbeats WHERE timestamp < strftime('%Y-%m-%d %H:%M:%S', 'now', ?)", fmt.Sprintf("-%d days", req.RetentionDays))
+		db.DB.Exec("DELETE FROM host_health_metrics WHERE timestamp < datetime('now', ?)", fmt.Sprintf("-%d days", req.RetentionDays))
 	}
 
 	_, err = db.DB.Exec("VACUUM")

@@ -1,46 +1,39 @@
-# opennetwork - Network Bandwidth Monitor
+# opennetwork — Network Bandwidth & Device Monitor
 
-**opennetwork** (part of the [openslops.com](https://openslops.com) product line) is a lightweight, self-hosted network bandwidth monitoring tool built with Go and Vue.js. It uses SNMP to poll your routers and switches, stores historical data in SQLite, and provides a sleek, customizable dashboard for visualization and alerting.
+**opennetwork** (part of the [openslops.com](https://openslops.com) product family) is a lightweight, self-hosted network monitoring suite built with Go, Vue.js, and SQLite.
 
 ## ✨ Features
 
-*   **Multi-Host Support:** Monitor multiple routers/switches simultaneously.
-*   **SNMP v1, v2c, and v3 Support.**
-*   **Real-time Dashboard:** Interactive charts showing download/upload speeds with Dark & Light theme support.
-*   **Customize Trigger:** Free custom alerts to webhooks (Telegram & Mattermost) for high bandwidth usage.
-*   **Per-User Persistent Layouts:** Each user account can customize their dashboard grid, time ranges, and monitored interfaces. These settings are saved securely to the database and load on any device.
-*   **Telegram & Mattermost Alerts:** Configure custom thresholds and durations to receive alert and recovery notifications directly.
-*   **Docker Ready:** Easy deployment using Docker and Docker Compose.
-*   **Data Retention:** Configurable database purging to keep your SQLite file small.
+* **Tool 1 — Bandwidth Monitor:** Real-time and Zabbix-style precise time-window SNMP interface graphs (`LIVE 5m`, `5m`, `15m`, `30m`, `1h`, `6h`, `24h`, `7d`, `30d`, `Custom`) with configurable refresh intervals (`5s`–`5m` / `Off`) and per-user persistent grid layouts.
+* **SNMP v2c & Full SNMP v3 Support:** Dedicated SNMP version selector with `noAuthNoPriv`, `authNoPriv`, and `authPriv` (`MD5`, `SHA`, `SHA224`–`SHA512`, `DES`, `AES`, `AES192`, `AES256`) plus live **Test Connection** verification.
+* **Device Templates & Health Monitoring:** Auto-detect or select templates for **MikroTik**, **FortiGate**, **Cisco Switch**, **UniFi AP**, **Ruijie Switch**, and **TP-Link Switch** to track CPU, RAM, Temperature, Used Ports, and Uptime.
+* **Tool 2 — Device Monitor:** Uptime-Kuma style ICMP ping monitoring with heartbeat bars, 24h/30d uptime stats, latency graphs, and status-change event logs.
+* **Telegram & Mattermost Alerts:** Threshold-based bandwidth alerts and instant online/offline ping alerts.
+* **Dark & Light Themes:** Neon2 Night & Light mode with collapsible sidebar and native modal/toast dialogs.
 
-## 🚀 Quick Start (Docker)
+## 🚀 Quick Start (Docker Pull from GitHub)
 
-Open your terminal and run:
+Pull the pre-built multi-arch image (`amd64` / `arm64`) directly from GitHub Container Registry:
+
 ```bash
-mkdir opennetwork
-cd opennetwork
-
-# Pull or build the image
-docker compose up -d --build
+docker pull ghcr.io/calz-openslops/opennetwork:latest
 ```
 
-Or run directly with `docker run`:
+Run directly with `docker run`:
 ```bash
 docker run -d \
   --name opennetwork-monitor \
   -p 8014:8014 \
   -v ./data:/app/data \
   --restart unless-stopped \
-  opennetwork:latest
+  ghcr.io/calz-openslops/opennetwork:latest
 ```
 
-Once running, access the dashboard at `http://<your-server-ip>:8014`.
-
-### Alternative: Docker Compose
+Or with Docker Compose (`docker-compose.yml`):
 ```yaml
 services:
   opennetwork-monitor:
-    build: .
+    image: ghcr.io/calz-openslops/opennetwork:latest
     container_name: opennetwork-monitor
     ports:
       - "8014:8014"
@@ -53,40 +46,27 @@ services:
 docker compose up -d
 ```
 
+To build locally from source instead:
+```bash
+docker compose up -d --build
+```
+
+Once running, access the dashboard at `http://<your-server-ip>:8014`.
+
 ## 🔐 Default Login
 
-User: `admin`
+* **User:** `admin`
+* **Password:** `opennetwork`
 
-Pass: `opennetwork`
-
-> Note: Please change the default password after your first login.
+> Note: Change the default password after your first login in **General Settings → User Access**.
 
 ## ⚙️ Configuration Guide
 
-### Adding Hosts and Interfaces
-1. Navigate to the **Settings** tab.
-2. Add a new Host with its IP address and SNMP Community String.
-3. Once added, the system will automatically discover its interfaces.
-4. Enable monitoring on the specific interfaces you want to track.
-
-### SNMP v3 Support Trick
-opennetwork uses a custom prefix to detect SNMP v3 authentication.
-
-- For SNMP v2c or v1, simply enter your community string (e.g., `public`).
-- For SNMP v3, enter `v3:` followed by your SNMP v3 Username in the Community String box.
-
-Example: `v3:myv3username`
-
-(Note: This implementation currently uses NoAuthNoPriv security level).
-
-### Webhook Alerts
-Go to **Settings -> Webhook Integration** to configure Telegram (Bot Token and Chat ID) or Mattermost (Webhook URL).
-
-Go to **Settings -> Alert Rules** to create rules based on Host, Port, Direction (Upload/Download), and Thresholds (Mbps).
+1. **Bandwidth Monitor (Tool 1):** Go to **Bandwidth Monitor → Settings** to add a host, choose **SNMP v2c** or **SNMP v3**, pick a **Device Template** (or `Auto-Detect`), click **Test Connection**, save, and enable monitoring on the discovered interfaces.
+2. **Device Monitor (Tool 2):** Go to **Device Monitor → Settings** to add IP/hostname ping targets with custom intervals, retries, and timeouts.
+3. **Notifications & Retention:** Go to **General Settings** to configure Telegram or Mattermost webhooks, data retention policy, and users.
 
 ## 🛠️ Local Development
-
-If you want to build the project from source:
 
 Backend (Go):
 ```bash
@@ -103,6 +83,6 @@ npm run dev
 ```
 
 ## 📦 Built With
-* **Go** - Backend logic, SNMP polling, and API.
-* **Vue.js 3** - Frontend framework.
-* **SQLite** - Embedded database.
+* **Go** — Backend API, SNMP v2c/v3 polling, device templates, and ICMP ping engine.
+* **Vue.js 3 + Tailwind CSS + ApexCharts** — Frontend dashboard.
+* **SQLite** — Embedded database.

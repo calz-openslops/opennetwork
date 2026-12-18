@@ -19,7 +19,7 @@
           <div class="relative flex items-center w-full max-w-[320px]">
             <select
               v-model="selectedGraphPort"
-              @change="fetchGraphData"
+              @change="fetchGraphData(false)"
               class="bg-transparent text-on-text font-bold text-base focus:outline-none cursor-pointer appearance-none w-full pr-6 truncate"
             >
               <option v-if="!monitoredInterfaces || monitoredInterfaces.length === 0" value="null" disabled>No active interfaces</option>
@@ -34,29 +34,90 @@
         </div>
       </div>
 
-      <div class="flex items-center gap-3 w-full 2xl:w-auto justify-end">
-        <div class="flex gap-1 bg-on-elevated p-1 rounded-lg border border-on-border-subtle overflow-x-auto">
+      <div class="flex flex-wrap items-center gap-2.5 w-full 2xl:w-auto justify-end">
+        <div class="flex items-center gap-1 bg-on-elevated p-1 rounded-lg border border-on-border-subtle overflow-x-auto">
           <button
-            v-for="dur in ['5m', '15m', '30m', '1h', '24h', '7d']"
-            :key="dur"
-            @click="selectedDuration = dur"
+            @click="selectLiveMode"
             :class="[
-              'px-2 py-1 rounded-md text-sm font-bold uppercase transition-all cursor-pointer',
+              'px-2.5 py-1 rounded-md text-sm font-bold uppercase transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap',
+              selectedDuration === 'live'
+                ? 'bg-on-accent text-on-accent-fg shadow-sm'
+                : 'text-on-accent-text hover:bg-on-hover'
+            ]"
+            title="Live 5-minute sliding graph"
+          >
+            <span class="relative flex h-2 w-2">
+              <span
+                v-if="selectedDuration === 'live'"
+                class="animate-ping absolute inline-flex h-full w-full rounded-full opacity-75"
+                :class="selectedDuration === 'live' ? 'bg-on-accent-fg' : 'bg-on-accent'"
+              ></span>
+              <span
+                class="relative inline-flex rounded-full h-2 w-2"
+                :class="selectedDuration === 'live' ? 'bg-on-accent-fg' : 'bg-on-accent'"
+              ></span>
+            </span>
+            LIVE
+          </button>
+
+          <span class="h-4 w-px bg-on-border mx-0.5 shrink-0"></span>
+
+          <button
+            v-for="dur in ['5m', '15m', '30m', '1h', '6h', '24h', '7d', '30d']"
+            :key="dur"
+            @click="selectPresetDuration(dur)"
+            :class="[
+              'px-2 py-1 rounded-md text-sm font-bold uppercase transition-all cursor-pointer whitespace-nowrap',
               selectedDuration === dur ? 'bg-on-primary text-on-primary-fg shadow-sm' : 'text-on-muted hover:text-on-text hover:bg-on-hover'
             ]"
           >
             {{ dur }}
           </button>
           <button
-            @click="selectedDuration = 'custom'"
+            @click="selectCustomDuration"
             :class="[
-              'px-2 py-1 rounded-md text-sm font-bold transition-all flex items-center gap-1 cursor-pointer',
+              'px-2 py-1 rounded-md text-sm font-bold transition-all flex items-center gap-1 cursor-pointer whitespace-nowrap',
               selectedDuration === 'custom' ? 'bg-on-primary text-on-primary-fg shadow-sm' : 'text-on-muted hover:text-on-text hover:bg-on-hover'
             ]"
           >
             <svg xmlns="http://www.w3.org/2000/svg" class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" /></svg>
             CSTM
           </button>
+        </div>
+
+        <!-- Configurable Update Interval & Manual Refresh -->
+        <div class="flex items-center bg-on-elevated rounded-lg border border-on-border-subtle overflow-hidden shrink-0" title="Graph auto-update interval">
+          <button
+            type="button"
+            @click="manualRefresh"
+            :disabled="isFetching"
+            class="px-2 py-1.5 text-on-muted hover:text-on-text hover:bg-on-hover transition cursor-pointer disabled:opacity-50 border-r border-on-border-subtle"
+            title="Refresh graph now"
+          >
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              class="h-3.5 w-3.5"
+              :class="{ 'animate-spin text-on-primary-text': isFetching }"
+              fill="none"
+              viewBox="0 0 24 24"
+              stroke="currentColor"
+            >
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+            </svg>
+          </button>
+          <select
+            v-model.number="refreshIntervalSec"
+            class="bg-transparent text-on-text text-xs font-bold px-2 py-1.5 focus:outline-none cursor-pointer"
+            aria-label="Graph update interval"
+          >
+            <option :value="5" class="bg-on-surface text-on-text">5s</option>
+            <option :value="10" class="bg-on-surface text-on-text">10s</option>
+            <option :value="20" class="bg-on-surface text-on-text">20s</option>
+            <option :value="30" class="bg-on-surface text-on-text">30s</option>
+            <option :value="60" class="bg-on-surface text-on-text">1m</option>
+            <option :value="300" class="bg-on-surface text-on-text">5m</option>
+            <option :value="0" class="bg-on-surface text-on-text">Off</option>
+          </select>
         </div>
 
         <button
@@ -93,7 +154,7 @@
       </div>
     </div>
 
-    <div v-if="selectedDuration === 'custom'" class="flex flex-wrap items-end gap-4 mb-6 bg-on-elevated p-4 rounded-xl border border-on-border-subtle relative z-10">
+    <div v-if="selectedDuration === 'custom'" class="flex flex-wrap items-end gap-4 mb-5 bg-on-elevated p-4 rounded-xl border border-on-border-subtle relative z-10">
       <div>
         <label class="block text-sm font-bold uppercase text-on-subtle tracking-wider mb-1">Start Date/Time</label>
         <input type="datetime-local" v-model="startDateTime" class="bg-on-input text-on-text text-sm border border-on-border rounded-lg px-3 py-2 focus:outline-none focus:border-on-primary" />
@@ -101,6 +162,29 @@
       <div>
         <label class="block text-sm font-bold uppercase text-on-subtle tracking-wider mb-1">End Date/Time</label>
         <input type="datetime-local" v-model="endDateTime" class="bg-on-input text-on-text text-sm border border-on-border rounded-lg px-3 py-2 focus:outline-none focus:border-on-primary" />
+      </div>
+      <p v-if="customRangeError" class="text-xs font-semibold text-red-500 pb-2">{{ customRangeError }}</p>
+    </div>
+
+    <!-- Active Zabbix-style exact time window bar -->
+    <div v-if="windowRangeLabel" class="flex flex-wrap items-center justify-between gap-2 mb-4 px-3 py-1.5 rounded-lg bg-on-elevated/60 border border-on-border-subtle text-xs text-on-muted relative z-10">
+      <div class="flex items-center gap-2 min-w-0">
+        <span
+          v-if="selectedDuration === 'live'"
+          class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-on-accent/15 text-on-accent-text border border-on-accent/40 text-[10px] font-bold uppercase tracking-wider shrink-0"
+        >
+          <span class="w-1.5 h-1.5 rounded-full bg-on-accent animate-pulse"></span>
+          LIVE · 5m
+        </span>
+        <svg v-else xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5 text-on-primary-text shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+        </svg>
+        <span class="font-mono text-on-text truncate">{{ windowRangeLabel }}</span>
+      </div>
+      <div class="flex items-center gap-2 shrink-0 text-[11px]">
+        <span v-if="lastUpdatedLabel" class="text-on-subtle tabular-nums">{{ lastUpdatedLabel }}</span>
+        <span class="px-1.5 py-0.5 rounded bg-on-surface border border-on-border-subtle font-semibold text-on-subtle">{{ bucketLabel }}</span>
+        <span class="text-on-subtle tabular-nums">{{ sampleCount }} {{ sampleCount === 1 ? 'sample' : 'samples' }}</span>
       </div>
     </div>
 
@@ -195,14 +279,20 @@ const selectedDuration = ref(props.widgetConfig.duration || '1h')
 const isExpanded = ref(props.widgetConfig.isExpanded || false)
 const startDateTime = ref(props.widgetConfig.startDateTime || '')
 const endDateTime = ref(props.widgetConfig.endDateTime || '')
+const refreshIntervalSec = ref(
+  props.widgetConfig.refreshIntervalSec !== undefined
+    ? Number(props.widgetConfig.refreshIntervalSec)
+    : (selectedDuration.value === 'live' ? 5 : 60)
+)
 
-watch([selectedGraphPort, selectedDuration, isExpanded, startDateTime, endDateTime], () => {
+watch([selectedGraphPort, selectedDuration, isExpanded, startDateTime, endDateTime, refreshIntervalSec], () => {
   emit('update-widget-config', {
     portId: selectedGraphPort.value,
     duration: selectedDuration.value,
     isExpanded: isExpanded.value,
     startDateTime: startDateTime.value,
-    endDateTime: endDateTime.value
+    endDateTime: endDateTime.value,
+    refreshIntervalSec: refreshIntervalSec.value
   })
 })
 
@@ -211,45 +301,122 @@ const toggleSize = () => {
   setTimeout(() => window.dispatchEvent(new Event('resize')), 100)
 }
 
-const timestamps = ref([])
-const downloadData = ref([])
-const uploadData = ref([])
+const DURATION_MS = {
+  'live': 5 * 60 * 1000,
+  '5m': 5 * 60 * 1000,
+  '15m': 15 * 60 * 1000,
+  '30m': 30 * 60 * 1000,
+  '1h': 60 * 60 * 1000,
+  '6h': 6 * 60 * 60 * 1000,
+  '24h': 24 * 60 * 60 * 1000,
+  '7d': 7 * 24 * 60 * 60 * 1000,
+  '30d': 30 * 24 * 60 * 60 * 1000
+}
+
+const selectLiveMode = () => {
+  selectedDuration.value = 'live'
+  if (refreshIntervalSec.value === 0 || refreshIntervalSec.value >= 60) {
+    refreshIntervalSec.value = 5
+  }
+}
+
+const selectPresetDuration = (dur) => {
+  const wasLive = selectedDuration.value === 'live'
+  selectedDuration.value = dur
+  if (wasLive && refreshIntervalSec.value === 5 && dur !== '5m') {
+    refreshIntervalSec.value = 60
+  }
+}
+
+const toLocalDatetimeInput = (date) => {
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+const selectCustomDuration = () => {
+  if (!startDateTime.value || !endDateTime.value) {
+    const now = new Date()
+    const oneHourAgo = new Date(now.getTime() - 60 * 60 * 1000)
+    startDateTime.value = toLocalDatetimeInput(oneHourAgo)
+    endDateTime.value = toLocalDatetimeInput(now)
+  }
+  selectedDuration.value = 'custom'
+}
+
+const rawSamples = ref([]) // real non-null samples for exact stats
+const downloadPoints = ref([]) // [[tsMs, val|null], ...] for ApexCharts datetime axis
+const uploadPoints = ref([])
+const isolatedMarkers = ref([])
+const windowStartMs = ref(Date.now() - (DURATION_MS[selectedDuration.value] || DURATION_MS['1h']))
+const windowEndMs = ref(Date.now())
+const bucketSeconds = ref(0)
+const customRangeError = ref('')
+const isFetching = ref(false)
+const lastUpdatedAt = ref(0)
+const nowTick = ref(Date.now())
 
 let pollingInterval = null
+let clockInterval = null
+
+const lastUpdatedLabel = computed(() => {
+  if (!lastUpdatedAt.value) return ''
+  const sec = Math.max(0, Math.floor((nowTick.value - lastUpdatedAt.value) / 1000))
+  if (refreshIntervalSec.value === 0) return `Updated ${sec}s ago · Auto Off`
+  return sec < 2 ? 'Updated just now' : `Updated ${sec}s ago`
+})
+
+const sampleCount = computed(() => rawSamples.value.length)
+
+const bucketLabel = computed(() => {
+  if (bucketSeconds.value >= 3600) return '1h avg'
+  if (bucketSeconds.value >= 900) return '15m avg'
+  return 'Raw'
+})
+
+const formatBound = (ms) => {
+  if (!ms) return ''
+  const d = new Date(ms)
+  return d.toLocaleString([], { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+}
+
+const windowRangeLabel = computed(() => {
+  if (!windowStartMs.value || !windowEndMs.value) return ''
+  return `${formatBound(windowStartMs.value)} → ${formatBound(windowEndMs.value)}`
+})
 
 const currentDownload = computed(() => {
-  if (downloadData.value.length === 0) return 0
-  return downloadData.value[downloadData.value.length - 1] || 0
+  if (rawSamples.value.length === 0) return 0
+  return rawSamples.value[rawSamples.value.length - 1].download || 0
 })
 
 const maxDownload = computed(() => {
-  const valid = downloadData.value.filter(n => n !== null)
-  return valid.length ? Math.max(...valid) : 0
+  if (rawSamples.value.length === 0) return 0
+  return Math.max(...rawSamples.value.map(s => s.download))
 })
 const avgDownload = computed(() => {
-  const valid = downloadData.value.filter(n => n !== null)
-  return valid.length ? (valid.reduce((a, b) => a + b, 0) / valid.length) : 0
+  if (rawSamples.value.length === 0) return 0
+  return rawSamples.value.reduce((a, s) => a + s.download, 0) / rawSamples.value.length
 })
 const minDownload = computed(() => {
-  const valid = downloadData.value.filter(n => n !== null && n > 0)
+  const valid = rawSamples.value.map(s => s.download).filter(n => n > 0)
   return valid.length ? Math.min(...valid) : 0
 })
 
 const currentUpload = computed(() => {
-  if (uploadData.value.length === 0) return 0
-  return uploadData.value[uploadData.value.length - 1] || 0
+  if (rawSamples.value.length === 0) return 0
+  return rawSamples.value[rawSamples.value.length - 1].upload || 0
 })
 
 const maxUpload = computed(() => {
-  const valid = uploadData.value.filter(n => n !== null)
-  return valid.length ? Math.max(...valid) : 0
+  if (rawSamples.value.length === 0) return 0
+  return Math.max(...rawSamples.value.map(s => s.upload))
 })
 const avgUpload = computed(() => {
-  const valid = uploadData.value.filter(n => n !== null)
-  return valid.length ? (valid.reduce((a, b) => a + b, 0) / valid.length) : 0
+  if (rawSamples.value.length === 0) return 0
+  return rawSamples.value.reduce((a, s) => a + s.upload, 0) / rawSamples.value.length
 })
 const minUpload = computed(() => {
-  const valid = uploadData.value.filter(n => n !== null && n > 0)
+  const valid = rawSamples.value.map(s => s.upload).filter(n => n > 0)
   return valid.length ? Math.min(...valid) : 0
 })
 
@@ -260,16 +427,34 @@ const chartOptions = computed(() => ({
     id: staticChartId,
     fontFamily: 'Inter, sans-serif',
     background: 'transparent',
-    toolbar: { show: false },
-    animations: { enabled: true, easing: 'linear', dynamicAnimation: { speed: 1000 } },
-    zoom: { enabled: false }
+    toolbar: {
+      show: true,
+      tools: {
+        download: false,
+        selection: false,
+        zoom: true,
+        zoomin: false,
+        zoomout: false,
+        pan: false,
+        reset: true
+      }
+    },
+    animations: selectedDuration.value === 'live'
+      ? { enabled: true, easing: 'linear', speed: 350, dynamicAnimation: { enabled: true, speed: 350 } }
+      : { enabled: false },
+    zoom: { enabled: selectedDuration.value !== 'live', type: 'x', autoScaleYaxis: true }
   },
   colors: [palette.value.chartDownload, palette.value.chartUpload],
   theme: { mode: palette.value.mode },
-  stroke: { curve: 'smooth', width: 2 },
+  stroke: { curve: selectedDuration.value === 'live' ? 'smooth' : 'straight', width: 2 },
+  markers: {
+    size: 0,
+    hover: { size: 4 },
+    discrete: isolatedMarkers.value
+  },
   fill: {
     type: 'gradient',
-    gradient: { shadeIntensity: 1, opacityFrom: 0.4, opacityTo: 0.04, stops: [0, 100] }
+    gradient: { shadeIntensity: 1, opacityFrom: 0.35, opacityTo: 0.04, stops: [0, 100] }
   },
   grid: {
     borderColor: palette.value.gridBorder,
@@ -278,101 +463,185 @@ const chartOptions = computed(() => ({
     yaxis: { lines: { show: true } }
   },
   dataLabels: { enabled: false },
+  noData: {
+    text: 'No traffic data recorded in this time window',
+    style: { color: palette.value.axisLabel, fontFamily: 'Inter, sans-serif', fontSize: '13px' }
+  },
   xaxis: {
-    categories: timestamps.value,
-    tickAmount: 6,
-    labels: { style: { colors: palette.value.axisLabel, fontFamily: 'Inter, sans-serif' } }
+    type: 'datetime',
+    min: windowStartMs.value,
+    max: windowEndMs.value,
+    labels: {
+      datetimeUTC: false,
+      style: { colors: palette.value.axisLabel, fontFamily: 'Inter, sans-serif' }
+    },
+    tooltip: { enabled: false }
   },
   yaxis: {
-    labels: { style: { colors: palette.value.axisLabel, fontFamily: 'Inter, sans-serif' } },
+    labels: {
+      style: { colors: palette.value.axisLabel, fontFamily: 'Inter, sans-serif' },
+      formatter: (v) => (v === null || v === undefined ? '' : Number(v).toFixed(1))
+    },
     title: { text: 'Speed (Mbps)', style: { color: palette.value.axisLabel, fontFamily: 'Inter, sans-serif' } },
     min: 0
+  },
+  tooltip: {
+    shared: true,
+    x: { format: 'dd MMM yyyy, HH:mm:ss' },
+    y: { formatter: (v) => (v === null || v === undefined ? 'no data' : `${Number(v).toFixed(2)} Mbps`) }
   },
   legend: { labels: { colors: palette.value.text } }
 }))
 
 const chartSeries = computed(() => [
-  { name: 'Download', data: downloadData.value },
-  { name: 'Upload', data: uploadData.value }
+  { name: 'Download', data: downloadPoints.value },
+  { name: 'Upload', data: uploadPoints.value }
 ])
 
 const clearGraph = () => {
-  timestamps.value = []
-  downloadData.value = []
-  uploadData.value = []
+  rawSamples.value = []
+  downloadPoints.value = []
+  uploadPoints.value = []
+  isolatedMarkers.value = []
 }
 
-const fetchGraphData = async () => {
-  if (!selectedGraphPort.value) return
-  if (selectedDuration.value === 'custom' && (!startDateTime.value || !endDateTime.value)) return
+const fetchGraphData = async (forceLivePoll = false) => {
+  if (!selectedGraphPort.value || isFetching.value) return
+  customRangeError.value = ''
 
-  try {
-    let targetUrl = `/api/metrics/${selectedGraphPort.value}?duration=${selectedDuration.value}`
-    let gapThresholdMs = 125000
+  const apiDuration = selectedDuration.value === 'live' ? '5m' : selectedDuration.value
+  const shouldLiveSample = selectedDuration.value !== 'custom' && (
+    forceLivePoll ||
+    selectedDuration.value === 'live' ||
+    (refreshIntervalSec.value > 0 && refreshIntervalSec.value <= 30)
+  )
 
-    if (selectedDuration.value === 'custom') {
-      targetUrl = `/api/metrics/${selectedGraphPort.value}?duration=custom&start=${startDateTime.value}&end=${endDateTime.value}`
-      const startT = new Date(startDateTime.value).getTime()
-      const endT = new Date(endDateTime.value).getTime()
-      if (endT - startT > 24 * 60 * 60 * 1000) gapThresholdMs = 3600000 + 60000
+  let fallbackEnd = Date.now()
+  let fallbackStart = fallbackEnd - (DURATION_MS[selectedDuration.value] || DURATION_MS['1h'])
+  let targetUrl = `/api/metrics/${selectedGraphPort.value}?duration=${apiDuration}${shouldLiveSample ? '&live=1' : ''}`
+
+  if (selectedDuration.value === 'custom') {
+    if (!startDateTime.value || !endDateTime.value) return
+    const startDate = new Date(startDateTime.value)
+    const endDate = new Date(endDateTime.value)
+    if (isNaN(startDate.getTime()) || isNaN(endDate.getTime()) || endDate <= startDate) {
+      customRangeError.value = 'End date/time must be after Start date/time.'
+      return
     }
+    fallbackStart = startDate.getTime()
+    fallbackEnd = endDate.getTime()
+    targetUrl = `/api/metrics/${selectedGraphPort.value}?duration=custom&start=${encodeURIComponent(startDate.toISOString())}&end=${encodeURIComponent(endDate.toISOString())}`
+  }
 
+  isFetching.value = true
+  try {
     const token = localStorage.getItem('opennetwork_token')
     const response = await fetch(targetUrl, {
       headers: { 'Authorization': `Bearer ${token}` }
     })
+    if (!response.ok) return
+
+    const hdrStart = response.headers.get('X-Window-Start')
+    const hdrEnd = response.headers.get('X-Window-End')
+    const hdrBucket = Number(response.headers.get('X-Bucket-Seconds') || '0')
+
+    const wStart = hdrStart ? new Date(hdrStart).getTime() : fallbackStart
+    const wEnd = hdrEnd ? new Date(hdrEnd).getTime() : fallbackEnd
+    bucketSeconds.value = Number.isFinite(hdrBucket) ? hdrBucket : 0
+    windowStartMs.value = Number.isFinite(wStart) ? wStart : fallbackStart
+    windowEndMs.value = Number.isFinite(wEnd) ? wEnd : fallbackEnd
 
     const data = await response.json()
-
     if (!Array.isArray(data)) return
 
-    const newTimestamps = []
-    const newDownload = []
-    const newUpload = []
+    // Gap threshold: break lines whenever polling was absent instead of drawing a fake bridge
+    const gapThresholdMs = bucketSeconds.value > 0
+      ? bucketSeconds.value * 2.5 * 1000
+      : 150000 // 2.5 minutes for raw polls
 
-    data.forEach((item, index) => {
-      const currentT = new Date(item.timestamp).getTime()
-      if (index > 0) {
-        const prevT = new Date(data[index - 1].timestamp).getTime()
-        if (currentT - prevT > gapThresholdMs) {
-          const gapTime = new Date(prevT + 30000)
-          newTimestamps.push(gapTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }))
-          newDownload.push(null)
-          newUpload.push(null)
-        }
+    const parsed = []
+    for (const item of data) {
+      const ts = new Date(item.timestamp).getTime()
+      if (!Number.isFinite(ts)) continue
+      parsed.push({
+        ts,
+        download: Number((item.download_mbps || 0).toFixed(2)),
+        upload: Number((item.upload_mbps || 0).toFixed(2))
+      })
+    }
+
+    const dl = []
+    const ul = []
+    const markers = []
+
+    for (let i = 0; i < parsed.length; i++) {
+      const cur = parsed[i]
+      const prev = i > 0 ? parsed[i - 1] : null
+      const next = i < parsed.length - 1 ? parsed[i + 1] : null
+
+      const gapBefore = prev && (cur.ts - prev.ts > gapThresholdMs)
+      if (gapBefore) {
+        const breakTs = prev.ts + Math.min(30000, Math.floor((cur.ts - prev.ts) / 2))
+        dl.push([breakTs, null])
+        ul.push([breakTs, null])
       }
 
-      const dateObj = new Date(item.timestamp)
-      let timeStr = ''
-      if (selectedDuration.value === 'custom') {
-        timeStr = dateObj.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ', ' +
-          dateObj.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-      } else {
-        timeStr = dateObj.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+      const pointIdx = dl.length
+      dl.push([cur.ts, cur.download])
+      ul.push([cur.ts, cur.upload])
+
+      // Make single isolated samples visible even when surrounded by gaps
+      const isolatedLeft = !prev || gapBefore
+      const isolatedRight = !next || (next.ts - cur.ts > gapThresholdMs)
+      if (isolatedLeft && isolatedRight) {
+        markers.push(
+          { seriesIndex: 0, dataPointIndex: pointIdx, fillColor: palette.value.chartDownload, strokeColor: palette.value.chartDownload, size: 3.5 },
+          { seriesIndex: 1, dataPointIndex: pointIdx, fillColor: palette.value.chartUpload, strokeColor: palette.value.chartUpload, size: 3.5 }
+        )
       }
+    }
 
-      newTimestamps.push(timeStr)
-      newDownload.push(Number((item.download_mbps || 0).toFixed(2)))
-      newUpload.push(Number((item.upload_mbps || 0).toFixed(2)))
-    })
-
-    timestamps.value = newTimestamps
-    downloadData.value = newDownload
-    uploadData.value = newUpload
+    rawSamples.value = parsed
+    downloadPoints.value = dl
+    uploadPoints.value = ul
+    isolatedMarkers.value = markers
+    lastUpdatedAt.value = Date.now()
+    nowTick.value = lastUpdatedAt.value
   } catch (error) {
     console.error('Failed to fetch graph metrics:', error)
+  } finally {
+    isFetching.value = false
   }
 }
 
-const pollData = () => {
-  if (selectedDuration.value !== 'custom') fetchGraphData()
+const manualRefresh = () => {
+  fetchGraphData(selectedDuration.value !== 'custom')
+}
+
+const schedulePolling = () => {
+  if (pollingInterval) {
+    clearInterval(pollingInterval)
+    pollingInterval = null
+  }
+  if (selectedDuration.value === 'custom' || refreshIntervalSec.value <= 0) {
+    return
+  }
+  const intervalMs = Math.max(3000, refreshIntervalSec.value * 1000)
+  pollingInterval = setInterval(() => {
+    fetchGraphData()
+  }, intervalMs)
 }
 
 watch(selectedDuration, (newVal) => {
+  schedulePolling()
   if (newVal !== 'custom') {
-    clearGraph()
+    if (newVal !== 'live') clearGraph()
     fetchGraphData()
   }
+})
+
+watch(refreshIntervalSec, () => {
+  schedulePolling()
 })
 
 watch(() => props.monitoredInterfaces, (newInterfaces) => {
@@ -396,10 +665,14 @@ watch([startDateTime, endDateTime], () => {
 })
 
 onMounted(() => {
-  pollingInterval = setInterval(pollData, 60000)
+  schedulePolling()
+  clockInterval = setInterval(() => {
+    nowTick.value = Date.now()
+  }, 1000)
 })
 
 onUnmounted(() => {
   if (pollingInterval) clearInterval(pollingInterval)
+  if (clockInterval) clearInterval(clockInterval)
 })
 </script>

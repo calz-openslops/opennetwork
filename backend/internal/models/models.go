@@ -4,11 +4,20 @@ import "time"
 
 // Host represents a monitored network device (Mikrotik, Fortigate, etc.)
 type Host struct {
-	ID        int64  `json:"id"`
-	Name      string `json:"name"`
-	IP        string `json:"ip"`
-	Community string `json:"community"`
-	Enabled   bool   `json:"enabled"`
+	ID                  int64  `json:"id"`
+	Name                string `json:"name"`
+	IP                  string `json:"ip"`
+	Community           string `json:"community"`
+	Enabled             bool   `json:"enabled"`
+	SNMPVersion         string `json:"snmp_version"`
+	SNMPPort            int    `json:"snmp_port"`
+	SNMPV3SecurityLevel string `json:"snmp_v3_security_level"`
+	SNMPV3Username      string `json:"snmp_v3_username"`
+	SNMPV3AuthProtocol  string `json:"snmp_v3_auth_protocol"`
+	SNMPV3AuthPassword  string `json:"snmp_v3_auth_password"`
+	SNMPV3PrivProtocol  string `json:"snmp_v3_priv_protocol"`
+	SNMPV3PrivPassword  string `json:"snmp_v3_priv_password"`
+	DeviceTemplate      string `json:"device_template"`
 }
 
 // Interface represents a physical or virtual port on a host

@@ -26,6 +26,9 @@ RUN go build -o /app/opennetwork-app ./cmd/opennetwork/main.go
 
 # --- STAGE 3: Final Lightweight Production Runner ---
 FROM alpine:latest
+LABEL org.opencontainers.image.source="https://github.com/calz-openslops/opennetwork"
+LABEL org.opencontainers.image.description="opennetwork — Self-hosted Network Bandwidth & Device Monitoring Suite"
+LABEL org.opencontainers.image.licenses="MIT"
 # iputils provides the ping binary used by the Device Monitor (Tool 2)
 RUN apk add --no-cache libc6-compat sqlite iputils
 WORKDIR /app

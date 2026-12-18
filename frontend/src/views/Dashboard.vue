@@ -63,6 +63,9 @@
           </div>
         </div>
 
+        <!-- DEVICE HEALTH CARDS (CPU / RAM / Temp / Used Ports) -->
+        <HostHealthPanel />
+
         <!-- DYNAMIC GRID -->
         <div v-if="monitoredInterfaces.length > 0" :class="['grid gap-6 dashboard-grid', gridClass]">
           <div v-for="(widget, index) in widgets" :key="widget.id" class="relative group transition-all duration-300 ease-in-out h-full">
@@ -93,6 +96,7 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import GraphWidget from './GraphWidget.vue'
+import HostHealthPanel from '../components/HostHealthPanel.vue'
 
 // --- GRID LAYOUT DENSITY PREFERENCE ---
 const selectedCols = ref(2)
@@ -118,7 +122,8 @@ const addWidget = () => {
   widgets.value.push({
     id: Date.now(),
     portId: null,
-    duration: '1h',
+    duration: 'live',
+    refreshIntervalSec: 5,
     isExpanded: false,
     startDateTime: '',
     endDateTime: ''

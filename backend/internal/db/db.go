@@ -34,8 +34,17 @@ func createTables() {
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		name TEXT NOT NULL,
 		ip TEXT NOT NULL UNIQUE,
-		community TEXT NOT NULL,
-		enabled INTEGER DEFAULT 1
+		community TEXT NOT NULL DEFAULT '',
+		enabled INTEGER DEFAULT 1,
+		snmp_version TEXT NOT NULL DEFAULT 'v2c',
+		snmp_port INTEGER NOT NULL DEFAULT 161,
+		snmp_v3_security_level TEXT NOT NULL DEFAULT 'noAuthNoPriv',
+		snmp_v3_username TEXT NOT NULL DEFAULT '',
+		snmp_v3_auth_protocol TEXT NOT NULL DEFAULT 'SHA',
+		snmp_v3_auth_password TEXT NOT NULL DEFAULT '',
+		snmp_v3_priv_protocol TEXT NOT NULL DEFAULT 'AES',
+		snmp_v3_priv_password TEXT NOT NULL DEFAULT '',
+		device_template TEXT NOT NULL DEFAULT 'auto'
 	);`
 
 	// 2. Interfaces Table
@@ -130,10 +139,31 @@ func createTables() {
 	);
 	CREATE INDEX IF NOT EXISTS idx_ping_events_monitor_time ON ping_events(monitor_id, timestamp);`
 
+	// 8. Host Health Metrics Table (Tool 1 Phase 2: CPU, RAM, Temp, Used Ports, Uptime)
+	hostHealthTable := `
+	CREATE TABLE IF NOT EXISTS host_health_metrics (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		host_id INTEGER NOT NULL,
+		detected_template TEXT NOT NULL DEFAULT '',
+		cpu_percent REAL,
+		ram_percent REAL,
+		ram_used_mb REAL,
+		ram_total_mb REAL,
+		temp_celsius REAL,
+		ports_up INTEGER,
+		ports_total INTEGER,
+		uptime_seconds INTEGER,
+		model TEXT NOT NULL DEFAULT '',
+		timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
+		FOREIGN KEY(host_id) REFERENCES hosts(id) ON DELETE CASCADE
+	);
+	CREATE INDEX IF NOT EXISTS idx_host_health_host_time ON host_health_metrics(host_id, timestamp);`
+
 	for name, stmt := range map[string]string{
-		"ping_monitors":   pingMonitorsTable,
-		"ping_heartbeats": pingHeartbeatsTable,
-		"ping_events":     pingEventsTable,
+		"ping_monitors":       pingMonitorsTable,
+		"ping_heartbeats":     pingHeartbeatsTable,
+		"ping_events":         pingEventsTable,
+		"host_health_metrics": hostHealthTable,
 	} {
 		if _, err := DB.Exec(stmt); err != nil {
 			log.Fatalf("Error creating %s table: %v", name, err)
@@ -173,5 +203,69 @@ func createTables() {
 		log.Fatalf("Error creating user_dashboards table: %v", err)
 	}
 
+	migrateHostsSNMPColumns()
+
 	log.Println("Database initialized successfully with all tables.")
+}
+
+// migrateHostsSNMPColumns adds SNMP v2c/v3 columns to existing databases and
+// upgrades any legacy "v3:<username>" community entries automatically.
+func migrateHostsSNMPColumns() {
+	existing := map[string]bool{}
+	rows, err := DB.Query(`PRAGMA table_info(hosts)`)
+	if err != nil {
+		log.Printf("[DB Migration] Failed inspecting hosts columns: %v", err)
+		return
+	}
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull int
+		var dflt interface{}
+		var pk int
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err == nil {
+			existing[name] = true
+		}
+	}
+	rows.Close()
+
+	migrations := []struct {
+		col  string
+		stmt string
+	}{
+		{"snmp_version", `ALTER TABLE hosts ADD COLUMN snmp_version TEXT NOT NULL DEFAULT 'v2c'`},
+		{"snmp_port", `ALTER TABLE hosts ADD COLUMN snmp_port INTEGER NOT NULL DEFAULT 161`},
+		{"snmp_v3_security_level", `ALTER TABLE hosts ADD COLUMN snmp_v3_security_level TEXT NOT NULL DEFAULT 'noAuthNoPriv'`},
+		{"snmp_v3_username", `ALTER TABLE hosts ADD COLUMN snmp_v3_username TEXT NOT NULL DEFAULT ''`},
+		{"snmp_v3_auth_protocol", `ALTER TABLE hosts ADD COLUMN snmp_v3_auth_protocol TEXT NOT NULL DEFAULT 'SHA'`},
+		{"snmp_v3_auth_password", `ALTER TABLE hosts ADD COLUMN snmp_v3_auth_password TEXT NOT NULL DEFAULT ''`},
+		{"snmp_v3_priv_protocol", `ALTER TABLE hosts ADD COLUMN snmp_v3_priv_protocol TEXT NOT NULL DEFAULT 'AES'`},
+		{"snmp_v3_priv_password", `ALTER TABLE hosts ADD COLUMN snmp_v3_priv_password TEXT NOT NULL DEFAULT ''`},
+		{"device_template", `ALTER TABLE hosts ADD COLUMN device_template TEXT NOT NULL DEFAULT 'auto'`},
+	}
+
+	for _, m := range migrations {
+		if existing[m.col] {
+			continue
+		}
+		if _, err := DB.Exec(m.stmt); err != nil {
+			log.Fatalf("Failed migrating hosts.%s: %v", m.col, err)
+		}
+		log.Printf("[DB Migration] Added column hosts.%s", m.col)
+	}
+
+	// Upgrade legacy "v3:<username>" hosts into structured SNMP v3 fields
+	res, err := DB.Exec(`
+		UPDATE hosts
+		SET snmp_version = 'v3',
+		    snmp_v3_username = substr(community, 4),
+		    snmp_v3_security_level = 'noAuthNoPriv',
+		    community = ''
+		WHERE snmp_version = 'v2c' AND community LIKE 'v3:%'
+	`)
+	if err == nil {
+		if n, _ := res.RowsAffected(); n > 0 {
+			log.Printf("[DB Migration] Migrated %d legacy v3: host(s) to structured SNMP v3 config", n)
+		}
+	}
 }

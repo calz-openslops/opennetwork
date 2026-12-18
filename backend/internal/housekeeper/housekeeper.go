@@ -53,5 +53,15 @@ func RunCleanup() error {
 		log.Printf("[Housekeeper] 🧹 Purged %d old device heartbeats.", n)
 	}
 
+	// 4. Purge host health metrics with the same retention policy
+	healthResult, err := db.DB.Exec(`DELETE FROM host_health_metrics WHERE timestamp < datetime('now', '-' || ? || ' days')`, daysStr)
+	if err != nil {
+		log.Printf("[Housekeeper Error] Failed to purge old host health metrics: %v", err)
+		return err
+	}
+	if n, _ := healthResult.RowsAffected(); n > 0 {
+		log.Printf("[Housekeeper] 🧹 Purged %d old host health snapshots.", n)
+	}
+
 	return nil
 }
