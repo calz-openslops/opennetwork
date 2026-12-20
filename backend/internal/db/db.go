@@ -102,18 +102,34 @@ func createTables() {
 		FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
 	);`
 
-	// 7. Device Monitor (Tool 2): ping monitors, heartbeats and status-change events
+	// 7. Device Monitor (Tool 2): groups, ping & docker monitors, heartbeats and status-change events
+	pingGroupsTable := `
+	CREATE TABLE IF NOT EXISTS ping_groups (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		name TEXT NOT NULL UNIQUE,
+		description TEXT NOT NULL DEFAULT '',
+		color TEXT NOT NULL DEFAULT '#10b981',
+		alert_mode TEXT NOT NULL DEFAULT 'individual',
+		sort_order INTEGER NOT NULL DEFAULT 0,
+		created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now'))
+	);`
+
 	pingMonitorsTable := `
 	CREATE TABLE IF NOT EXISTS ping_monitors (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		name TEXT NOT NULL,
 		host TEXT NOT NULL,
+		monitor_type TEXT NOT NULL DEFAULT 'ping',
+		docker_host TEXT NOT NULL DEFAULT '',
+		docker_container TEXT NOT NULL DEFAULT '',
+		group_id INTEGER DEFAULT NULL,
 		interval_sec INTEGER NOT NULL DEFAULT 60,
 		retries INTEGER NOT NULL DEFAULT 1,
 		timeout_sec INTEGER NOT NULL DEFAULT 2,
 		notify INTEGER NOT NULL DEFAULT 1,
 		enabled INTEGER NOT NULL DEFAULT 1,
-		created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now'))
+		created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now')),
+		FOREIGN KEY(group_id) REFERENCES ping_groups(id) ON DELETE SET NULL
 	);`
 
 	pingHeartbeatsTable := `
@@ -159,14 +175,18 @@ func createTables() {
 	);
 	CREATE INDEX IF NOT EXISTS idx_host_health_host_time ON host_health_metrics(host_id, timestamp);`
 
-	for name, stmt := range map[string]string{
-		"ping_monitors":       pingMonitorsTable,
-		"ping_heartbeats":     pingHeartbeatsTable,
-		"ping_events":         pingEventsTable,
-		"host_health_metrics": hostHealthTable,
+	for _, tbl := range []struct {
+		name string
+		stmt string
+	}{
+		{"ping_groups", pingGroupsTable},
+		{"ping_monitors", pingMonitorsTable},
+		{"ping_heartbeats", pingHeartbeatsTable},
+		{"ping_events", pingEventsTable},
+		{"host_health_metrics", hostHealthTable},
 	} {
-		if _, err := DB.Exec(stmt); err != nil {
-			log.Fatalf("Error creating %s table: %v", name, err)
+		if _, err := DB.Exec(tbl.stmt); err != nil {
+			log.Fatalf("Error creating %s table: %v", tbl.name, err)
 		}
 	}
 
@@ -204,8 +224,50 @@ func createTables() {
 	}
 
 	migrateHostsSNMPColumns()
+	migratePingMonitorsColumns()
 
 	log.Println("Database initialized successfully with all tables.")
+}
+
+// migratePingMonitorsColumns adds Docker container monitoring columns to existing ping_monitors tables.
+func migratePingMonitorsColumns() {
+	existing := map[string]bool{}
+	rows, err := DB.Query(`PRAGMA table_info(ping_monitors)`)
+	if err != nil {
+		log.Printf("[DB Migration] Failed inspecting ping_monitors columns: %v", err)
+		return
+	}
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull int
+		var dflt interface{}
+		var pk int
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err == nil {
+			existing[name] = true
+		}
+	}
+	rows.Close()
+
+	migrations := []struct {
+		col  string
+		stmt string
+	}{
+		{"monitor_type", `ALTER TABLE ping_monitors ADD COLUMN monitor_type TEXT NOT NULL DEFAULT 'ping'`},
+		{"docker_host", `ALTER TABLE ping_monitors ADD COLUMN docker_host TEXT NOT NULL DEFAULT ''`},
+		{"docker_container", `ALTER TABLE ping_monitors ADD COLUMN docker_container TEXT NOT NULL DEFAULT ''`},
+		{"group_id", `ALTER TABLE ping_monitors ADD COLUMN group_id INTEGER DEFAULT NULL`},
+	}
+
+	for _, m := range migrations {
+		if existing[m.col] {
+			continue
+		}
+		if _, err := DB.Exec(m.stmt); err != nil {
+			log.Fatalf("Failed migrating ping_monitors.%s: %v", m.col, err)
+		}
+		log.Printf("[DB Migration] Added column ping_monitors.%s", m.col)
+	}
 }
 
 // migrateHostsSNMPColumns adds SNMP v2c/v3 columns to existing databases and

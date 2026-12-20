@@ -89,7 +89,11 @@ func SetupRouter() *gin.Engine {
 		protected.GET("/dashboard", GetDashboardConfig)
 		protected.PUT("/dashboard", SaveDashboardConfig)
 
-		// Tool 2: Device Monitor (ping)
+		// Tool 2: Device Monitor (groups, ping & docker containers)
+		protected.GET("/pingmon/groups", GetPingGroups)
+		protected.POST("/pingmon/groups", SavePingGroup)
+		protected.DELETE("/pingmon/groups/:id", DeletePingGroup)
+		protected.POST("/pingmon/groups/:id/action", GroupBulkAction)
 		protected.GET("/pingmon/monitors", GetPingMonitors)
 		protected.POST("/pingmon/monitors", SavePingMonitor)
 		protected.GET("/pingmon/monitors/:id", GetPingMonitor)
@@ -97,6 +101,8 @@ func SetupRouter() *gin.Engine {
 		protected.GET("/pingmon/monitors/:id/heartbeats", GetPingHeartbeats)
 		protected.POST("/pingmon/monitors/:id/toggle", TogglePingMonitor)
 		protected.POST("/pingmon/test", TestPing)
+		protected.POST("/pingmon/docker/containers", ListDockerContainersHandler)
+		protected.POST("/pingmon/docker/test", TestDockerContainerHandler)
 
 	}
 
@@ -105,6 +111,8 @@ func SetupRouter() *gin.Engine {
 	// -------------------------------------------------------------
 	// Serve the compiled static assets directory (js, css, images)
 	r.Static("/assets", "./dist/assets")
+	r.StaticFile("/favicon.png", "./dist/favicon.png")
+	r.StaticFile("/apple-touch-icon.png", "./dist/apple-touch-icon.png")
 
 	// Catch-all route: If the user refreshes on any frontend page, send them index.html
 	r.NoRoute(func(c *gin.Context) {

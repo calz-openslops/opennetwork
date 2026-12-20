@@ -22,10 +22,12 @@
     <div class="flex-1 flex items-center justify-center w-full">
       <div class="bg-on-surface/95 border border-on-border rounded-2xl p-8 shadow-xl relative z-10 w-full max-w-md backdrop-blur-md">
         <div class="text-center mb-8">
-          <div class="w-14 h-14 bg-on-primary/15 text-on-primary-text rounded-2xl flex items-center justify-center mx-auto mb-4 border border-on-primary/35">
-            <svg xmlns="http://www.w3.org/2000/svg" class="h-7 w-7" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M3 15h4l3-8 4 10 3-6 2 4h2" />
-            </svg>
+          <div class="w-20 h-20 mx-auto mb-3 flex items-center justify-center">
+            <img
+              :src="opennetworkLogo"
+              alt="opennetwork logo"
+              class="w-full h-full object-contain drop-shadow-[0_6px_18px_rgba(99,102,241,0.3)]"
+            />
           </div>
           <h2 class="text-2xl font-bold text-on-text tracking-tight">
             open<span class="text-on-primary-text">network</span>
@@ -92,6 +94,7 @@
 <script setup>
 import { ref } from 'vue'
 import { useTheme } from '../composables/useTheme'
+import opennetworkLogo from '../assets/opennetwork-logo-mark.png'
 
 const emit = defineEmits(['login-success'])
 const { isDark, toggleTheme } = useTheme()

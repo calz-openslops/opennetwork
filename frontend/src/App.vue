@@ -26,11 +26,11 @@
 
           <!-- Brand mark + wordmark (always stays visible even when sidebar is closed) -->
           <router-link to="/" class="flex items-center gap-2.5 group shrink-0">
-            <span class="w-8 h-8 rounded-lg bg-on-primary/15 border border-on-primary/35 flex items-center justify-center text-on-primary-text group-hover:border-on-accent/70 transition shrink-0">
-              <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M3 15h4l3-8 4 10 3-6 2 4h2" />
-              </svg>
-            </span>
+            <img
+              :src="opennetworkLogo"
+              alt="opennetwork logo"
+              class="w-9 h-9 object-contain shrink-0 transition-transform duration-200 group-hover:scale-105"
+            />
             <h1 class="text-xl font-bold text-on-text tracking-tight">
               open<span class="text-on-primary-text">network</span>
             </h1>
@@ -344,6 +344,7 @@ import { ref, computed, onMounted } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import Login from './components/Login.vue'
 import AppDialog from './components/AppDialog.vue'
+import opennetworkLogo from './assets/opennetwork-logo-mark.png'
 import { useTheme } from './composables/useTheme'
 import { useDialog } from './composables/useDialog'
 
@@ -379,7 +380,7 @@ const tools = [
     id: 'devices',
     label: 'Device Monitor',
     short: 'Devices',
-    caption: 'Tool 2 · Ping up/down',
+    caption: 'Tool 2 · Ping & Docker',
     home: '/devices',
     settings: '/devices/settings',
     icon: 'M5 12h14M5 12a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v4a2 2 0 01-2 2M5 12a2 2 0 00-2 2v4a2 2 0 002 2h14a2 2 0 002-2v-4a2 2 0 00-2-2m-2-4h.01M17 16h.01'

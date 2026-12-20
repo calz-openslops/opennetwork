@@ -25,22 +25,29 @@ type pingBeat struct {
 }
 
 type pingMonitorResponse struct {
-	ID            int64      `json:"id"`
-	Name          string     `json:"name"`
-	Host          string     `json:"host"`
-	IntervalSec   int        `json:"interval_sec"`
-	Retries       int        `json:"retries"`
-	TimeoutSec    int        `json:"timeout_sec"`
-	Notify        bool       `json:"notify"`
-	Enabled       bool       `json:"enabled"`
-	Status        string     `json:"status"` // up | down | pending | paused | unknown
-	LastLatencyMs *float64   `json:"last_latency_ms"`
-	LastCheck     string     `json:"last_check"`
-	LastMessage   string     `json:"last_message"`
-	Uptime24h     *float64   `json:"uptime_24h"`
-	Uptime30d     *float64   `json:"uptime_30d,omitempty"`
-	AvgLatency24h *float64   `json:"avg_latency_24h"`
-	Beats         []pingBeat `json:"beats"`
+	ID              int64      `json:"id"`
+	Name            string     `json:"name"`
+	Host            string     `json:"host"`
+	MonitorType     string     `json:"monitor_type"` // ping | docker
+	DockerHost      string     `json:"docker_host"`
+	DockerContainer string     `json:"docker_container"`
+	GroupID         *int64     `json:"group_id"`
+	GroupName       string     `json:"group_name"`
+	GroupColor      string     `json:"group_color"`
+	GroupAlertMode  string     `json:"group_alert_mode"`
+	IntervalSec     int        `json:"interval_sec"`
+	Retries         int        `json:"retries"`
+	TimeoutSec      int        `json:"timeout_sec"`
+	Notify          bool       `json:"notify"`
+	Enabled         bool       `json:"enabled"`
+	Status          string     `json:"status"` // up | down | pending | paused | unknown
+	LastLatencyMs   *float64   `json:"last_latency_ms"`
+	LastCheck       string     `json:"last_check"`
+	LastMessage     string     `json:"last_message"`
+	Uptime24h       *float64   `json:"uptime_24h"`
+	Uptime30d       *float64   `json:"uptime_30d,omitempty"`
+	AvgLatency24h   *float64   `json:"avg_latency_24h"`
+	Beats           []pingBeat `json:"beats"`
 }
 
 // toISO converts our stored UTC "YYYY-MM-DD HH:MM:SS" into RFC3339 for the browser.
@@ -106,13 +113,18 @@ func recentBeats(id int64, limit int) []pingBeat {
 }
 
 func loadPingMonitors(whereID int64) ([]pingMonitorResponse, error) {
-	query := `SELECT id, name, host, interval_sec, retries, timeout_sec, notify, enabled FROM ping_monitors`
+	query := `
+		SELECT pm.id, pm.name, pm.host, pm.monitor_type, pm.docker_host, pm.docker_container,
+		       pm.group_id, COALESCE(g.name, ''), COALESCE(g.color, ''), COALESCE(g.alert_mode, ''),
+		       pm.interval_sec, pm.retries, pm.timeout_sec, pm.notify, pm.enabled
+		FROM ping_monitors pm
+		LEFT JOIN ping_groups g ON g.id = pm.group_id`
 	args := []interface{}{}
 	if whereID > 0 {
-		query += ` WHERE id = ?`
+		query += ` WHERE pm.id = ?`
 		args = append(args, whereID)
 	}
-	query += ` ORDER BY name COLLATE NOCASE`
+	query += ` ORDER BY pm.name COLLATE NOCASE`
 
 	rows, err := db.DB.Query(query, args...)
 	if err != nil {
@@ -121,10 +133,25 @@ func loadPingMonitors(whereID int64) ([]pingMonitorResponse, error) {
 	var list []pingMonitorResponse
 	for rows.Next() {
 		var m pingMonitorResponse
+		var gid sql.NullInt64
 		var notifyInt, enabledInt int
-		if err := rows.Scan(&m.ID, &m.Name, &m.Host, &m.IntervalSec, &m.Retries, &m.TimeoutSec, &notifyInt, &enabledInt); err != nil {
+		if err := rows.Scan(
+			&m.ID, &m.Name, &m.Host, &m.MonitorType, &m.DockerHost, &m.DockerContainer,
+			&gid, &m.GroupName, &m.GroupColor, &m.GroupAlertMode,
+			&m.IntervalSec, &m.Retries, &m.TimeoutSec, &notifyInt, &enabledInt,
+		); err != nil {
 			continue
 		}
+		if gid.Valid && m.GroupName != "" {
+			v := gid.Int64
+			m.GroupID = &v
+			m.GroupAlertMode = pingmon.NormalizeGroupAlertMode(m.GroupAlertMode)
+		} else {
+			m.GroupName = ""
+			m.GroupColor = ""
+			m.GroupAlertMode = ""
+		}
+		m.MonitorType = pingmon.NormalizeMonitorType(m.MonitorType)
 		m.Notify = notifyInt == 1
 		m.Enabled = enabledInt == 1
 		list = append(list, m)
@@ -258,14 +285,18 @@ func GetPingHeartbeats(c *gin.Context) {
 }
 
 type pingMonitorRequest struct {
-	ID          int64  `json:"id"`
-	Name        string `json:"name"`
-	Host        string `json:"host"`
-	IntervalSec int    `json:"interval_sec"`
-	Retries     int    `json:"retries"`
-	TimeoutSec  int    `json:"timeout_sec"`
-	Notify      bool   `json:"notify"`
-	Enabled     bool   `json:"enabled"`
+	ID              int64  `json:"id"`
+	Name            string `json:"name"`
+	Host            string `json:"host"`
+	MonitorType     string `json:"monitor_type"` // "ping" | "docker"
+	DockerHost      string `json:"docker_host"`
+	DockerContainer string `json:"docker_container"`
+	GroupID         *int64 `json:"group_id"`
+	IntervalSec     int    `json:"interval_sec"`
+	Retries         int    `json:"retries"`
+	TimeoutSec      int    `json:"timeout_sec"`
+	Notify          bool   `json:"notify"`
+	Enabled         bool   `json:"enabled"`
 }
 
 func clamp(v, lo, hi int) int {
@@ -298,14 +329,36 @@ func SavePingMonitor(c *gin.Context) {
 	}
 	req.Name = strings.TrimSpace(req.Name)
 	req.Host = strings.TrimSpace(req.Host)
+	req.MonitorType = pingmon.NormalizeMonitorType(req.MonitorType)
+	req.DockerHost = strings.TrimSpace(req.DockerHost)
+	req.DockerContainer = strings.TrimPrefix(strings.TrimSpace(req.DockerContainer), "/")
+
 	if req.Name == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Friendly name is required"})
 		return
 	}
-	if !pingmon.ValidHost(req.Host) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Enter a valid hostname or IP address"})
-		return
+
+	if req.MonitorType == pingmon.TypeDocker {
+		displayHost, _, _, err := pingmon.NormalizeDockerHost(req.DockerHost)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		if !pingmon.ValidContainerName(req.DockerContainer) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Enter a valid Docker container name or ID"})
+			return
+		}
+		req.DockerHost = displayHost
+		req.Host = req.DockerContainer + " @ " + displayHost
+	} else {
+		if !pingmon.ValidHost(req.Host) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Enter a valid hostname or IP address"})
+			return
+		}
+		req.DockerHost = ""
+		req.DockerContainer = ""
 	}
+
 	if req.IntervalSec == 0 {
 		req.IntervalSec = 60
 	}
@@ -316,10 +369,25 @@ func SavePingMonitor(c *gin.Context) {
 	req.Retries = clamp(req.Retries, 0, 10)
 	req.TimeoutSec = clamp(req.TimeoutSec, 1, 30)
 
+	var groupVal interface{} = nil
+	if req.GroupID != nil && *req.GroupID > 0 {
+		var exists int
+		if err := db.DB.QueryRow(`SELECT COUNT(*) FROM ping_groups WHERE id = ?`, *req.GroupID).Scan(&exists); err != nil || exists == 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Selected group does not exist"})
+			return
+		}
+		groupVal = *req.GroupID
+	}
+
 	id := req.ID
 	if id > 0 {
-		res, err := db.DB.Exec(`UPDATE ping_monitors SET name=?, host=?, interval_sec=?, retries=?, timeout_sec=?, notify=?, enabled=? WHERE id=?`,
-			req.Name, req.Host, req.IntervalSec, req.Retries, req.TimeoutSec, boolInt(req.Notify), boolInt(req.Enabled), id)
+		res, err := db.DB.Exec(`
+			UPDATE ping_monitors
+			SET name=?, host=?, monitor_type=?, docker_host=?, docker_container=?, group_id=?,
+			    interval_sec=?, retries=?, timeout_sec=?, notify=?, enabled=?
+			WHERE id=?`,
+			req.Name, req.Host, req.MonitorType, req.DockerHost, req.DockerContainer, groupVal,
+			req.IntervalSec, req.Retries, req.TimeoutSec, boolInt(req.Notify), boolInt(req.Enabled), id)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update monitor"})
 			return
@@ -329,8 +397,13 @@ func SavePingMonitor(c *gin.Context) {
 			return
 		}
 	} else {
-		res, err := db.DB.Exec(`INSERT INTO ping_monitors (name, host, interval_sec, retries, timeout_sec, notify, enabled) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-			req.Name, req.Host, req.IntervalSec, req.Retries, req.TimeoutSec, boolInt(req.Notify), boolInt(req.Enabled))
+		res, err := db.DB.Exec(`
+			INSERT INTO ping_monitors (
+				name, host, monitor_type, docker_host, docker_container, group_id,
+				interval_sec, retries, timeout_sec, notify, enabled
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			req.Name, req.Host, req.MonitorType, req.DockerHost, req.DockerContainer, groupVal,
+			req.IntervalSec, req.Retries, req.TimeoutSec, boolInt(req.Notify), boolInt(req.Enabled))
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create monitor"})
 			return
@@ -338,6 +411,9 @@ func SavePingMonitor(c *gin.Context) {
 		id, _ = res.LastInsertId()
 	}
 
+	if req.GroupID != nil && *req.GroupID > 0 {
+		pingmon.ResetGroupState(*req.GroupID)
+	}
 	pingmon.Trigger(id)
 	c.JSON(http.StatusOK, gin.H{"message": "Monitor saved", "id": id})
 }
@@ -411,4 +487,45 @@ func TestPing(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"ok": true, "latency_ms": latency})
+}
+
+// POST /api/pingmon/docker/containers  {docker_host, timeout_sec}
+func ListDockerContainersHandler(c *gin.Context) {
+	var req struct {
+		DockerHost string `json:"docker_host"`
+		TimeoutSec int    `json:"timeout_sec"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid payload"})
+		return
+	}
+	containers, err := pingmon.ListDockerContainers(req.DockerHost, clamp(req.TimeoutSec, 2, 15))
+	if err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, containers)
+}
+
+// POST /api/pingmon/docker/test  {docker_host, docker_container, timeout_sec}
+func TestDockerContainerHandler(c *gin.Context) {
+	var req struct {
+		DockerHost      string `json:"docker_host"`
+		DockerContainer string `json:"docker_container"`
+		TimeoutSec      int    `json:"timeout_sec"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": "Invalid payload"})
+		return
+	}
+	latency, message, up, err := pingmon.CheckDockerContainer(req.DockerHost, req.DockerContainer, clamp(req.TimeoutSec, 1, 15))
+	if err != nil || !up {
+		msg := message
+		if msg == "" && err != nil {
+			msg = err.Error()
+		}
+		c.JSON(http.StatusOK, gin.H{"ok": false, "latency_ms": latency, "message": msg})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true, "latency_ms": latency, "message": message})
 }
