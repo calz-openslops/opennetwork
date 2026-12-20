@@ -3,6 +3,10 @@ import Dashboard from '../views/Dashboard.vue'
 import Settings from '../views/Settings.vue'
 import DeviceMonitor from '../views/devices/DeviceMonitor.vue'
 import DeviceSettings from '../views/devices/DeviceSettings.vue'
+import PingPerformance from '../views/perf/PingPerformance.vue'
+import PingPerformanceSettings from '../views/perf/PingPerformanceSettings.vue'
+import SpeedTest from '../views/speedtest/SpeedTest.vue'
+import SpeedTestSettings from '../views/speedtest/SpeedTestSettings.vue'
 
 // Each route belongs to a "tool". The sidebar switches tools,
 // the header tabs switch between a tool's Overview and Settings.
@@ -38,6 +42,34 @@ const router = createRouter({
       name: 'devices-settings',
       component: DeviceSettings,
       meta: { tool: 'devices', section: 'settings' }
+    },
+
+    // Tool 3: Ping Performance Monitor (DNS / URL latency analytics)
+    {
+      path: '/performance',
+      name: 'performance',
+      component: PingPerformance,
+      meta: { tool: 'performance', section: 'overview' }
+    },
+    {
+      path: '/performance/settings',
+      name: 'performance-settings',
+      component: PingPerformanceSettings,
+      meta: { tool: 'performance', section: 'settings' }
+    },
+
+    // Tool 4: Speed Test (Local & Global bandwidth test)
+    {
+      path: '/speedtest',
+      name: 'speedtest',
+      component: SpeedTest,
+      meta: { tool: 'speedtest', section: 'overview' }
+    },
+    {
+      path: '/speedtest/settings',
+      name: 'speedtest-settings',
+      component: SpeedTestSettings,
+      meta: { tool: 'speedtest', section: 'settings' }
     },
 
     // Shared: notifications, database, users

@@ -110,6 +110,8 @@ func createTables() {
 		description TEXT NOT NULL DEFAULT '',
 		color TEXT NOT NULL DEFAULT '#10b981',
 		alert_mode TEXT NOT NULL DEFAULT 'individual',
+		in_outage INTEGER NOT NULL DEFAULT 0,
+		outage_since TEXT NOT NULL DEFAULT '',
 		sort_order INTEGER NOT NULL DEFAULT 0,
 		created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now'))
 	);`
@@ -175,6 +177,79 @@ func createTables() {
 	);
 	CREATE INDEX IF NOT EXISTS idx_host_health_host_time ON host_health_metrics(host_id, timestamp);`
 
+	// 9. Ping Performance Monitor (Tool 3): DNS/URL/server latency & packet loss analytics
+	perfTargetsTable := `
+	CREATE TABLE IF NOT EXISTS perf_targets (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		name TEXT NOT NULL,
+		target TEXT NOT NULL,
+		probe_type TEXT NOT NULL DEFAULT 'icmp',
+		color TEXT NOT NULL DEFAULT '#38bdf8',
+		interval_sec INTEGER NOT NULL DEFAULT 60,
+		packet_count INTEGER NOT NULL DEFAULT 4,
+		timeout_sec INTEGER NOT NULL DEFAULT 2,
+		notify INTEGER NOT NULL DEFAULT 1,
+		alert_on_down INTEGER NOT NULL DEFAULT 1,
+		latency_threshold_ms REAL NOT NULL DEFAULT 0,
+		loss_threshold_pct REAL NOT NULL DEFAULT 0,
+		jitter_threshold_ms REAL NOT NULL DEFAULT 0,
+		consecutive_breaches INTEGER NOT NULL DEFAULT 2,
+		enabled INTEGER NOT NULL DEFAULT 1,
+		created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now'))
+	);`
+
+	perfSamplesTable := `
+	CREATE TABLE IF NOT EXISTS perf_samples (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		target_id INTEGER NOT NULL,
+		min_ms REAL,
+		avg_ms REAL,
+		max_ms REAL,
+		jitter_ms REAL,
+		packet_loss REAL NOT NULL DEFAULT 0,
+		status_code INTEGER NOT NULL DEFAULT 0,
+		success INTEGER NOT NULL DEFAULT 1,
+		message TEXT NOT NULL DEFAULT '',
+		timestamp TEXT NOT NULL,
+		FOREIGN KEY(target_id) REFERENCES perf_targets(id) ON DELETE CASCADE
+	);
+	CREATE INDEX IF NOT EXISTS idx_perf_samples_target_time ON perf_samples(target_id, timestamp);`
+
+	perfEventsTable := `
+	CREATE TABLE IF NOT EXISTS perf_events (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		target_id INTEGER NOT NULL,
+		severity TEXT NOT NULL,
+		avg_ms REAL,
+		jitter_ms REAL,
+		packet_loss REAL NOT NULL DEFAULT 0,
+		message TEXT NOT NULL DEFAULT '',
+		timestamp TEXT NOT NULL,
+		FOREIGN KEY(target_id) REFERENCES perf_targets(id) ON DELETE CASCADE
+	);
+	CREATE INDEX IF NOT EXISTS idx_perf_events_target_time ON perf_events(target_id, timestamp);`
+
+	// 10. Speed Test (Tool 4): Local & Global bandwidth test history
+	speedtestResultsTable := `
+	CREATE TABLE IF NOT EXISTS speedtest_results (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		server_id TEXT NOT NULL DEFAULT '',
+		server_name TEXT NOT NULL DEFAULT '',
+		sponsor TEXT NOT NULL DEFAULT '',
+		city TEXT NOT NULL DEFAULT '',
+		country TEXT NOT NULL DEFAULT '',
+		country_code TEXT NOT NULL DEFAULT '',
+		is_local INTEGER NOT NULL DEFAULT 0,
+		ping_ms REAL NOT NULL DEFAULT 0,
+		jitter_ms REAL NOT NULL DEFAULT 0,
+		download_mbps REAL NOT NULL DEFAULT 0,
+		upload_mbps REAL NOT NULL DEFAULT 0,
+		bytes_downloaded INTEGER NOT NULL DEFAULT 0,
+		bytes_uploaded INTEGER NOT NULL DEFAULT 0,
+		timestamp TEXT NOT NULL
+	);
+	CREATE INDEX IF NOT EXISTS idx_speedtest_results_time ON speedtest_results(timestamp);`
+
 	for _, tbl := range []struct {
 		name string
 		stmt string
@@ -184,6 +259,10 @@ func createTables() {
 		{"ping_heartbeats", pingHeartbeatsTable},
 		{"ping_events", pingEventsTable},
 		{"host_health_metrics", hostHealthTable},
+		{"perf_targets", perfTargetsTable},
+		{"perf_samples", perfSamplesTable},
+		{"perf_events", perfEventsTable},
+		{"speedtest_results", speedtestResultsTable},
 	} {
 		if _, err := DB.Exec(tbl.stmt); err != nil {
 			log.Fatalf("Error creating %s table: %v", tbl.name, err)
@@ -224,9 +303,93 @@ func createTables() {
 	}
 
 	migrateHostsSNMPColumns()
+	migratePingGroupsColumns()
 	migratePingMonitorsColumns()
+	migratePerfTargetsColumns()
 
 	log.Println("Database initialized successfully with all tables.")
+}
+
+// migratePingGroupsColumns adds persisted outage state columns to existing ping_groups tables.
+func migratePingGroupsColumns() {
+	existing := map[string]bool{}
+	rows, err := DB.Query(`PRAGMA table_info(ping_groups)`)
+	if err != nil {
+		log.Printf("[DB Migration] Failed inspecting ping_groups columns: %v", err)
+		return
+	}
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull int
+		var dflt interface{}
+		var pk int
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err == nil {
+			existing[name] = true
+		}
+	}
+	rows.Close()
+
+	migrations := []struct {
+		col  string
+		stmt string
+	}{
+		{"in_outage", `ALTER TABLE ping_groups ADD COLUMN in_outage INTEGER NOT NULL DEFAULT 0`},
+		{"outage_since", `ALTER TABLE ping_groups ADD COLUMN outage_since TEXT NOT NULL DEFAULT ''`},
+	}
+
+	for _, m := range migrations {
+		if existing[m.col] {
+			continue
+		}
+		if _, err := DB.Exec(m.stmt); err != nil {
+			log.Fatalf("Failed migrating ping_groups.%s: %v", m.col, err)
+		}
+		log.Printf("[DB Migration] Added column ping_groups.%s", m.col)
+	}
+}
+
+// migratePerfTargetsColumns adds performance alerting columns to existing perf_targets tables.
+func migratePerfTargetsColumns() {
+	existing := map[string]bool{}
+	rows, err := DB.Query(`PRAGMA table_info(perf_targets)`)
+	if err != nil {
+		log.Printf("[DB Migration] Failed inspecting perf_targets columns: %v", err)
+		return
+	}
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull int
+		var dflt interface{}
+		var pk int
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err == nil {
+			existing[name] = true
+		}
+	}
+	rows.Close()
+
+	migrations := []struct {
+		col  string
+		stmt string
+	}{
+		{"notify", `ALTER TABLE perf_targets ADD COLUMN notify INTEGER NOT NULL DEFAULT 1`},
+		{"alert_on_down", `ALTER TABLE perf_targets ADD COLUMN alert_on_down INTEGER NOT NULL DEFAULT 1`},
+		{"latency_threshold_ms", `ALTER TABLE perf_targets ADD COLUMN latency_threshold_ms REAL NOT NULL DEFAULT 0`},
+		{"loss_threshold_pct", `ALTER TABLE perf_targets ADD COLUMN loss_threshold_pct REAL NOT NULL DEFAULT 0`},
+		{"jitter_threshold_ms", `ALTER TABLE perf_targets ADD COLUMN jitter_threshold_ms REAL NOT NULL DEFAULT 0`},
+		{"consecutive_breaches", `ALTER TABLE perf_targets ADD COLUMN consecutive_breaches INTEGER NOT NULL DEFAULT 2`},
+	}
+
+	for _, m := range migrations {
+		if existing[m.col] {
+			continue
+		}
+		if _, err := DB.Exec(m.stmt); err != nil {
+			log.Fatalf("Failed migrating perf_targets.%s: %v", m.col, err)
+		}
+		log.Printf("[DB Migration] Added column perf_targets.%s", m.col)
+	}
 }
 
 // migratePingMonitorsColumns adds Docker container monitoring columns to existing ping_monitors tables.

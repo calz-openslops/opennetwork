@@ -202,11 +202,11 @@
           <aside class="relative z-10 w-64 max-w-[80vw] h-full flex flex-col bg-on-surface border-r border-on-border shadow-2xl drawer-panel">
             <div class="flex items-center justify-between px-4 h-[61px] border-b border-on-border-subtle shrink-0">
               <router-link to="/" @click="isMobileSidebarOpen = false" class="flex items-center gap-2.5">
-                <span class="w-8 h-8 rounded-lg bg-on-primary/15 border border-on-primary/35 flex items-center justify-center text-on-primary-text">
-                  <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M3 15h4l3-8 4 10 3-6 2 4h2" />
-                  </svg>
-                </span>
+                <img
+                  :src="opennetworkLogo"
+                  alt="opennetwork logo"
+                  class="w-8 h-8 object-contain shrink-0"
+                />
                 <h1 class="text-xl font-bold text-on-text tracking-tight">
                   open<span class="text-on-primary-text">network</span>
                 </h1>
@@ -384,6 +384,24 @@ const tools = [
     home: '/devices',
     settings: '/devices/settings',
     icon: 'M5 12h14M5 12a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v4a2 2 0 01-2 2M5 12a2 2 0 00-2 2v4a2 2 0 002 2h14a2 2 0 002-2v-4a2 2 0 00-2-2m-2-4h.01M17 16h.01'
+  },
+  {
+    id: 'performance',
+    label: 'Ping Performance',
+    short: 'Latency',
+    caption: 'Tool 3 · DNS & URL',
+    home: '/performance',
+    settings: '/performance/settings',
+    icon: 'M13 10V3L4 14h7v7l9-11h-7z'
+  },
+  {
+    id: 'speedtest',
+    label: 'Speed Test',
+    short: 'Speedtest',
+    caption: 'Tool 4 · Local & Global',
+    home: '/speedtest',
+    settings: '/speedtest/settings',
+    icon: 'M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z'
   }
 ]
 

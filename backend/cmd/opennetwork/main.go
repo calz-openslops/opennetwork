@@ -8,6 +8,7 @@ import (
 	"opennetwork/internal/db"
 	"opennetwork/internal/housekeeper"
 	"opennetwork/internal/models"
+	"opennetwork/internal/perfmon"
 	"opennetwork/internal/pingmon"
 	"opennetwork/internal/poller"
 	"os"
@@ -51,6 +52,9 @@ func main() {
 
 	// 3b. START THE DEVICE MONITOR (Tool 2: ping up/down alerts)
 	pingmon.Start()
+
+	// 3c. START THE PING PERFORMANCE MONITOR (Tool 3: DNS/URL latency analytics)
+	perfmon.Start()
 
 	// 4. START THE BACKGROUND HOUSEKEEPER (Janitor)
 	housekeeper.Start()

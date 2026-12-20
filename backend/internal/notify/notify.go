@@ -6,23 +6,50 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
+	"sync"
 	"time"
 
 	"opennetwork/internal/db"
 )
 
-var client = &http.Client{Timeout: 10 * time.Second}
+var (
+	client          = &http.Client{Timeout: 10 * time.Second}
+	telegramBaseURL = "https://api.telegram.org"
+
+	hookMu       sync.RWMutex
+	dispatchHook func(msg string)
+)
+
+// SetTestHook installs an optional synchronous hook used by unit tests to capture
+// dispatched alert messages without making network requests. Pass nil to clear.
+func SetTestHook(fn func(msg string)) {
+	hookMu.Lock()
+	defer hookMu.Unlock()
+	dispatchHook = fn
+}
 
 func setting(key string) string {
+	if db.DB == nil {
+		return ""
+	}
 	var val string
-	db.DB.QueryRow("SELECT value FROM settings WHERE key = ?", key).Scan(&val)
+	_ = db.DB.QueryRow("SELECT value FROM settings WHERE key = ?", key).Scan(&val)
 	return val
 }
 
 // Dispatch sends msg to every enabled channel asynchronously.
 func Dispatch(msg string) {
+	hookMu.RLock()
+	hook := dispatchHook
+	hookMu.RUnlock()
+	if hook != nil {
+		hook(msg)
+		return
+	}
+
 	if setting("telegram_enabled") == "true" {
 		token, chatID := setting("telegram_bot_token"), setting("telegram_chat_id")
 		if token != "" && chatID != "" {
@@ -46,20 +73,37 @@ func Dispatch(msg string) {
 }
 
 func sendTelegram(token, chatID, text string) error {
-	body, _ := json.Marshal(map[string]string{
+	endpoint := fmt.Sprintf("%s/bot%s/sendMessage", telegramBaseURL, token)
+
+	// Try Markdown first; if Telegram rejects entity parsing (HTTP 400 — common when
+	// monitor/container names or error messages contain underscores "_"), retry as plain text
+	// so no alert or recovery notification is ever dropped.
+	status, respBody, err := postJSON(endpoint, map[string]string{
 		"chat_id":    chatID,
 		"text":       text,
 		"parse_mode": "Markdown",
 	})
-	resp, err := client.Post(fmt.Sprintf("https://api.telegram.org/bot%s/sendMessage", token), "application/json", bytes.NewBuffer(body))
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("status %d", resp.StatusCode)
+	if status == http.StatusOK {
+		return nil
 	}
-	return nil
+	if status == http.StatusBadRequest {
+		log.Printf("[notify] telegram Markdown rejected (400: %s); retrying as plain text", respBody)
+		status2, respBody2, err2 := postJSON(endpoint, map[string]string{
+			"chat_id": chatID,
+			"text":    text,
+		})
+		if err2 != nil {
+			return err2
+		}
+		if status2 == http.StatusOK {
+			return nil
+		}
+		return fmt.Errorf("plain-text retry status %d: %s", status2, respBody2)
+	}
+	return fmt.Errorf("status %d: %s", status, respBody)
 }
 
 func sendMattermost(webhookURL, channel, text string) error {
@@ -67,14 +111,23 @@ func sendMattermost(webhookURL, channel, text string) error {
 	if channel != "" {
 		payload["channel"] = channel
 	}
-	body, _ := json.Marshal(payload)
-	resp, err := client.Post(webhookURL, "application/json", bytes.NewBuffer(body))
+	status, respBody, err := postJSON(webhookURL, payload)
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("status %d", resp.StatusCode)
+	if status < 200 || status >= 300 {
+		return fmt.Errorf("status %d: %s", status, respBody)
 	}
 	return nil
+}
+
+func postJSON(endpoint string, payload map[string]string) (int, string, error) {
+	body, _ := json.Marshal(payload)
+	resp, err := client.Post(endpoint, "application/json", bytes.NewBuffer(body))
+	if err != nil {
+		return 0, "", err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+	return resp.StatusCode, string(raw), nil
 }

@@ -108,8 +108,9 @@ type monitor struct {
 }
 
 type groupOutageState struct {
-	inOutage bool
-	downAt   time.Time
+	initialized bool
+	inOutage    bool
+	downAt      time.Time
 }
 
 type monitorState struct {
@@ -254,14 +255,11 @@ func check(m monitor, st *monitorState) {
 	var latency float64
 	var err error
 	var message string
-	var latencyVal interface{}
 
 	if m.MonitorType == TypeDocker {
 		var up bool
 		latency, message, up, err = CheckDockerContainer(m.DockerHost, m.DockerContainer, m.TimeoutSec)
-		if up && err == nil {
-			latencyVal = latency
-		} else {
+		if !(up && err == nil) {
 			if message == "" && err != nil {
 				message = err.Error()
 			}
@@ -273,14 +271,18 @@ func check(m monitor, st *monitorState) {
 		latency, err = Ping(m.Host, m.TimeoutSec)
 		if err == nil {
 			message = fmt.Sprintf("Reply in %.2f ms", latency)
-			latencyVal = latency
 		} else {
 			message = err.Error()
 		}
 	}
 
 	now := time.Now().UTC()
+	processCheckResult(m, st, latency, message, err, now)
+}
+
+func processCheckResult(m monitor, st *monitorState, latency float64, message string, err error, now time.Time) {
 	status := StatusUp
+	var latencyVal interface{}
 
 	if err != nil {
 		latencyVal = nil
@@ -292,6 +294,7 @@ func check(m monitor, st *monitorState) {
 		}
 	} else {
 		st.failCount = 0
+		latencyVal = latency
 	}
 
 	if _, dbErr := db.DB.Exec(`INSERT INTO ping_heartbeats (monitor_id, status, latency_ms, message, timestamp) VALUES (?, ?, ?, ?, ?)`,
@@ -310,7 +313,7 @@ func check(m monitor, st *monitorState) {
 	st.lastImportant = status
 	st.lastChange = now
 
-	db.DB.Exec(`INSERT INTO ping_events (monitor_id, status, message, timestamp) VALUES (?, ?, ?, ?)`,
+	_, _ = db.DB.Exec(`INSERT INTO ping_events (monitor_id, status, message, timestamp) VALUES (?, ?, ?, ?)`,
 		m.ID, status, message, now.Format(TimeLayout))
 
 	// First-ever check: only alert if the device is already down
@@ -345,27 +348,27 @@ func check(m monitor, st *monitorState) {
 	if m.MonitorType == TypeDocker {
 		target := fmt.Sprintf("`%s` on `%s`", m.DockerContainer, m.DockerHost)
 		if status == StatusDown {
-			msg = fmt.Sprintf("🔴 *opennetwork Device Monitor*\n🐳 *%s* (%s) is *OFFLINE*%s\nReason: %s\nTime: %s UTC",
+			msg = fmt.Sprintf("🔴 *opennetwork Device Monitor — OFFLINE*\n🐳 *%s* (%s) is *OFFLINE*%s\nReason: %s\nTime: %s UTC",
 				m.Name, target, groupLine, message, now.Format(TimeLayout))
 		} else {
 			downFor := ""
 			if !previousChange.IsZero() {
 				downFor = fmt.Sprintf("\nDowntime: %s", humanDuration(now.Sub(previousChange)))
 			}
-			msg = fmt.Sprintf("🟢 *opennetwork Device Monitor*\n🐳 *%s* (%s) is back *ONLINE*%s\nStatus: %s%s",
-				m.Name, target, groupLine, message, downFor)
+			msg = fmt.Sprintf("🟢 *opennetwork Device Monitor — BACK ONLINE*\n🐳 *%s* (%s) is back *ONLINE*%s\nStatus: %s%s\nTime: %s UTC",
+				m.Name, target, groupLine, message, downFor, now.Format(TimeLayout))
 		}
 	} else {
 		if status == StatusDown {
-			msg = fmt.Sprintf("🔴 *opennetwork Device Monitor*\n*%s* (`%s`) is *OFFLINE*%s\nReason: %s\nTime: %s UTC",
+			msg = fmt.Sprintf("🔴 *opennetwork Device Monitor — OFFLINE*\n*%s* (`%s`) is *OFFLINE*%s\nReason: %s\nTime: %s UTC",
 				m.Name, m.Host, groupLine, message, now.Format(TimeLayout))
 		} else {
 			downFor := ""
 			if !previousChange.IsZero() {
 				downFor = fmt.Sprintf("\nDowntime: %s", humanDuration(now.Sub(previousChange)))
 			}
-			msg = fmt.Sprintf("🟢 *opennetwork Device Monitor*\n*%s* (`%s`) is back *ONLINE*%s\nLatency: %.2f ms%s",
-				m.Name, m.Host, groupLine, latency, downFor)
+			msg = fmt.Sprintf("🟢 *opennetwork Device Monitor — BACK ONLINE*\n*%s* (`%s`) is back *ONLINE*%s\nLatency: %.2f ms%s\nTime: %s UTC",
+				m.Name, m.Host, groupLine, latency, downFor, now.Format(TimeLayout))
 		}
 	}
 	notify.Dispatch(msg)
@@ -412,12 +415,27 @@ func handleGroupOutageAlert(m monitor, status int, now time.Time) {
 		gs = &groupOutageState{}
 		groupOutages[gid] = gs
 	}
+	// Restore persisted outage state across restarts or monitor edits so recovery is never missed
+	if !gs.initialized {
+		var inOutageInt int
+		var sinceStr string
+		if db.DB.QueryRow(`SELECT in_outage, COALESCE(outage_since, '') FROM ping_groups WHERE id = ?`, gid).Scan(&inOutageInt, &sinceStr) == nil {
+			gs.inOutage = inOutageInt == 1
+			if sinceStr != "" {
+				if parsed, perr := time.Parse(TimeLayout, sinceStr); perr == nil {
+					gs.downAt = parsed
+				}
+			}
+		}
+		gs.initialized = true
+	}
 
 	var msg string
 	if status == StatusDown && down == total && !gs.inOutage {
 		gs.inOutage = true
 		gs.downAt = now
-		msg = fmt.Sprintf("🔴 *opennetwork Group Outage*\n📁 Group: *%s*\nAll *%d/%d* monitored targets are *OFFLINE*\nLast failed: *%s*\nTime: %s UTC",
+		_, _ = db.DB.Exec(`UPDATE ping_groups SET in_outage = 1, outage_since = ? WHERE id = ?`, now.Format(TimeLayout), gid)
+		msg = fmt.Sprintf("🔴 *opennetwork Group Outage — OFFLINE*\n📁 Group: *%s*\nAll *%d/%d* monitored targets are *OFFLINE*\nLast failed: *%s*\nTime: %s UTC",
 			m.GroupName, down, total, m.Name, now.Format(TimeLayout))
 	} else if status == StatusUp && gs.inOutage {
 		downFor := ""
@@ -426,8 +444,9 @@ func handleGroupOutageAlert(m monitor, status int, now time.Time) {
 		}
 		gs.inOutage = false
 		gs.downAt = time.Time{}
-		msg = fmt.Sprintf("🟢 *opennetwork Group Recovered*\n📁 Group: *%s* is back *ONLINE* (%d/%d online)\nRecovered: *%s*%s",
-			m.GroupName, up, total, m.Name, downFor)
+		_, _ = db.DB.Exec(`UPDATE ping_groups SET in_outage = 0, outage_since = '' WHERE id = ?`, gid)
+		msg = fmt.Sprintf("🟢 *opennetwork Group Outage — RECOVERED*\n📁 Group: *%s* is back *ONLINE* (%d/%d online)\nRecovered: *%s*%s\nTime: %s UTC",
+			m.GroupName, up, total, m.Name, downFor, now.Format(TimeLayout))
 	}
 	mu.Unlock()
 

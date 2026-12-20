@@ -17,10 +17,10 @@
           </p>
         </div>
         
-        <button v-if="activeTab === 'hosts' && currentUserRole !== 'guest'" @click="resetFormForNew" class="px-4 py-2 bg-on-primary text-on-primary-fg rounded-lg font-bold hover:opacity-90 transition text-sm shadow-sm cursor-pointer">
+        <button v-if="activeTab === 'hosts' && currentUserRole !== 'guest'" @click="openNewHostModal" class="px-4 py-2 bg-on-primary text-on-primary-fg rounded-lg font-bold hover:opacity-90 transition text-sm shadow-sm cursor-pointer">
           + Add New Host
         </button>
-        <button v-if="activeTab === 'alerts' && isEditingAlerts && currentUserRole !== 'guest'" @click="addAlertRule" class="px-4 py-2 bg-on-primary text-on-primary-fg rounded-lg font-bold hover:opacity-90 transition text-sm shadow-sm cursor-pointer">
+        <button v-if="activeTab === 'alerts' && currentUserRole !== 'guest'" @click="openNewAlertModal" class="px-4 py-2 bg-on-primary text-on-primary-fg rounded-lg font-bold hover:opacity-90 transition text-sm shadow-sm cursor-pointer">
           + Add New Rule
         </button>
       </div>
@@ -68,436 +68,535 @@
 
         <div class="lg:col-span-9">
           
-          <div v-if="activeTab === 'hosts'" class="grid grid-cols-1 xl:grid-cols-12 gap-6 animate-fade-in">
-              <div class="xl:col-span-4 space-y-3">
-              <h3 class="text-sm font-bold uppercase text-on-muted tracking-wider px-1">Monitored Devices</h3>
-              <div v-if="hostsList.length === 0" class="text-sm text-on-subtle p-4 border border-dashed border-on-border rounded-xl text-center">
-                No hosts added yet.
+          <!-- ===== TOOL 1: HOSTS DIRECTORY + POPUP MODALS ===== -->
+          <div v-if="activeTab === 'hosts'" class="space-y-4 animate-fade-in">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div class="relative flex-1 min-w-[220px] max-w-md">
+                <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2 text-on-subtle" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-4.35-4.35M11 18a7 7 0 100-14 7 7 0 000 14z" />
+                </svg>
+                <input
+                  v-model="hostSearch"
+                  type="text"
+                  placeholder="Search hosts by name, IP, or template..."
+                  class="w-full bg-on-input border border-on-border rounded-lg pl-9 pr-3 py-2 text-sm text-on-text focus:border-on-primary outline-none transition placeholder:text-on-subtle"
+                />
               </div>
-              <div v-for="h in hostsList" :key="h.id" @click="selectHost(h)"
-                   class="p-4 border rounded-xl cursor-pointer transition text-left backdrop-blur-sm"
-                   :class="selectedHostId === h.id ? 'bg-on-primary/15 border-on-primary text-on-text shadow-lg shadow-on-primary/10' : 'bg-on-surface border-on-border hover:border-on-primary/40 text-on-muted'">
-                <div class="flex justify-between items-center gap-2">
-                  <span class="font-bold text-on-text block truncate max-w-[140px]">{{ h.name }}</span>
-                  <span class="text-xs font-bold uppercase px-2 py-0.5 rounded-full shrink-0" 
-                        :class="h.enabled ? 'bg-on-accent text-on-accent-fg' : 'bg-on-elevated text-on-subtle'">
-                    {{ h.enabled ? 'Active' : 'Disabled' }}
-                  </span>
-                </div>
-                <div class="flex items-center justify-between gap-2 mt-1.5">
-                  <span class="text-sm text-on-muted font-mono truncate">{{ h.ip }}</span>
-                  <div class="flex items-center gap-1.5 shrink-0">
-                    <span class="text-[11px] font-semibold px-1.5 py-0.5 rounded bg-on-elevated text-on-muted border border-on-border-subtle">
+              <span class="text-xs font-bold uppercase tracking-wider text-on-subtle">
+                {{ filteredHostsList.length }} {{ filteredHostsList.length === 1 ? 'device' : 'devices' }}
+              </span>
+            </div>
+
+            <div v-if="hostsList.length === 0" class="text-center py-14 px-6 border border-dashed border-on-border rounded-2xl bg-on-surface/50">
+              <p class="text-base font-bold text-on-text">No SNMP hosts configured yet</p>
+              <p class="text-sm text-on-muted mt-1">Click "+ Add New Host" above to register your first router, switch, or access point.</p>
+            </div>
+
+            <div v-else-if="filteredHostsList.length === 0" class="text-center py-10 px-6 border border-dashed border-on-border rounded-2xl bg-on-surface/50 text-sm text-on-subtle">
+              No hosts match "{{ hostSearch }}".
+            </div>
+
+            <div v-else class="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div
+                v-for="h in filteredHostsList"
+                :key="h.id"
+                class="bg-on-surface border border-on-border hover:border-on-primary/45 rounded-xl p-4 transition flex flex-col justify-between gap-3 shadow-xs"
+              >
+                <div>
+                  <div class="flex items-start justify-between gap-2">
+                    <div class="min-w-0">
+                      <h4 class="font-bold text-base text-on-text truncate">{{ h.name }}</h4>
+                      <p class="text-xs font-mono text-on-muted mt-0.5 truncate">
+                        {{ h.ip }}<span v-if="h.snmp_port && h.snmp_port !== 161">:{{ h.snmp_port }}</span>
+                      </p>
+                    </div>
+                    <span
+                      class="text-[11px] font-bold uppercase px-2.5 py-0.5 rounded-full shrink-0"
+                      :class="h.enabled ? 'bg-on-accent text-on-accent-fg' : 'bg-on-elevated text-on-subtle border border-on-border'"
+                    >
+                      {{ h.enabled ? 'Active' : 'Disabled' }}
+                    </span>
+                  </div>
+
+                  <div class="flex flex-wrap items-center gap-1.5 mt-3">
+                    <span class="text-[11px] font-semibold px-2 py-0.5 rounded bg-on-elevated text-on-muted border border-on-border-subtle">
                       {{ templateShortLabel(h.device_template) }}
                     </span>
-                    <span class="text-[11px] font-mono font-bold uppercase px-1.5 py-0.5 rounded border"
-                          :class="(h.snmp_version || 'v2c') === 'v3'
-                            ? 'bg-on-secondary/15 text-on-secondary-text border-on-secondary/35'
-                            : 'bg-on-primary/12 text-on-primary-text border-on-primary/30'">
-                      {{ (h.snmp_version || 'v2c') === 'v3' ? 'v3' : 'v2c' }}
+                    <span
+                      class="text-[11px] font-mono font-bold uppercase px-2 py-0.5 rounded border"
+                      :class="(h.snmp_version || 'v2c') === 'v3'
+                        ? 'bg-on-secondary/15 text-on-secondary-text border-on-secondary/35'
+                        : 'bg-on-primary/12 text-on-primary-text border-on-primary/30'"
+                    >
+                      SNMP {{ (h.snmp_version || 'v2c') === 'v3' ? 'v3' : 'v2c' }}
                     </span>
                   </div>
+                </div>
+
+                <div class="flex items-center justify-end gap-2 pt-3 border-t border-on-border-subtle">
+                  <button
+                    type="button"
+                    @click="openPortsModal(h)"
+                    class="px-3 py-1.5 rounded-lg bg-on-elevated hover:bg-on-hover border border-on-border text-xs font-bold text-on-text transition cursor-pointer flex items-center gap-1.5"
+                  >
+                    <svg xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5 text-on-primary-text" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 9l3 3-3 3m5 0h3M5 20h14a2 2 0 002-2V6a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
+                    </svg>
+                    Ports
+                  </button>
+                  <button
+                    type="button"
+                    @click="openEditHostModal(h)"
+                    class="px-3 py-1.5 rounded-lg bg-on-primary/12 hover:bg-on-primary/20 border border-on-primary/35 text-xs font-bold text-on-primary-text transition cursor-pointer"
+                  >
+                    {{ currentUserRole === 'guest' ? 'View' : 'Edit' }}
+                  </button>
                 </div>
               </div>
             </div>
 
-            <div class="xl:col-span-8 space-y-6">
-              <div class="bg-on-surface border border-on-border rounded-xl p-6 shadow-xl">
-                <div class="flex justify-between items-center mb-6 border-b border-on-border-subtle pb-4">
-                  <div class="flex items-center gap-4">
-                    <h3 class="text-xl font-bold text-on-text">
-                      {{ selectedHostId ? 'Host Details' : 'Register New Host' }}
-                    </h3>
-                    <button v-if="!isEditingHost && selectedHostId && currentUserRole !== 'guest'" @click="isEditingHost = true" 
-                            class="text-sm bg-on-elevated hover:bg-on-hover text-on-text border border-on-border px-3 py-1 rounded-full transition cursor-pointer">
-                      ✏️ Edit
-                    </button>
-                  </div>
-                  
-                  <div class="flex items-center gap-2 px-3 py-1 rounded-full border bg-on-elevated"
-                       :class="status === 'online' ? 'border-on-accent/60 text-on-accent-text' : 
-                               status === 'offline' ? 'border-red-500/40 text-red-500' : 
-                               status === 'testing' ? 'border-on-primary/50 text-on-primary-text' :
-                               'border-on-border text-on-muted'">
-                    <span class="relative flex h-2.5 w-2.5">
-                      <span v-if="status === 'online' || status === 'testing'" class="animate-ping absolute inline-flex h-full w-full rounded-full opacity-75" :class="status === 'online' ? 'bg-on-accent' : 'bg-on-primary'"></span>
-                      <span class="relative inline-flex rounded-full h-2.5 w-2.5" :class="status === 'online' ? 'bg-on-accent' : status === 'offline' ? 'bg-red-500' : status === 'testing' ? 'bg-on-primary' : 'bg-on-subtle'"></span>
-                    </span>
-                    <span class="text-sm font-bold uppercase tracking-wider">
-                      {{ status === 'online' ? 'Connected' : status === 'offline' ? 'Failed' : status === 'testing' ? 'Testing...' : 'Not Tested' }}
-                    </span>
-                  </div>
+            <!-- HOST EDITOR POPUP MODAL -->
+            <AppModal
+              :open="showHostModal"
+              :title="selectedHostId ? `Edit Host — ${host.name || 'Device'}` : 'Register New SNMP Host'"
+              :subtitle="selectedHostId ? `${host.ip}:${host.snmp_port || 161}` : 'Configure SNMP v2c or v3 credentials and device template'"
+              size="lg"
+              @close="showHostModal = false"
+            >
+              <template #header-extra>
+                <div
+                  class="hidden sm:flex items-center gap-2 px-3 py-1 rounded-full border bg-on-elevated text-xs font-bold uppercase tracking-wider"
+                  :class="status === 'online' ? 'border-on-accent/60 text-on-accent-text' :
+                          status === 'offline' ? 'border-red-500/40 text-red-500' :
+                          status === 'testing' ? 'border-on-primary/50 text-on-primary-text' :
+                          'border-on-border text-on-muted'"
+                >
+                  <span class="relative flex h-2 w-2">
+                    <span v-if="status === 'online' || status === 'testing'" class="animate-ping absolute inline-flex h-full w-full rounded-full opacity-75" :class="status === 'online' ? 'bg-on-accent' : 'bg-on-primary'"></span>
+                    <span class="relative inline-flex rounded-full h-2 w-2" :class="status === 'online' ? 'bg-on-accent' : status === 'offline' ? 'bg-red-500' : status === 'testing' ? 'bg-on-primary' : 'bg-on-subtle'"></span>
+                  </span>
+                  <span>{{ status === 'online' ? 'Connected' : status === 'offline' ? 'Failed' : status === 'testing' ? 'Testing...' : 'Not Tested' }}</span>
                 </div>
+              </template>
 
-                <div v-if="testDetails" class="mb-5 px-4 py-3 rounded-xl border text-sm"
-                     :class="status === 'online'
-                       ? 'bg-on-accent/10 border-on-accent/35 text-on-text'
-                       : 'bg-red-500/10 border-red-500/30 text-red-500'">
-                  <div v-if="status === 'online'">
-                    <div class="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <span class="font-bold text-on-accent-text">SNMP Reply:</span>
-                        <span v-if="testDetails.sys_name" class="font-semibold ml-1.5">{{ testDetails.sys_name }}</span>
-                      </div>
-                      <div v-if="testDetails.detected_template" class="flex items-center gap-2 text-xs">
-                        <span class="px-2 py-0.5 rounded-full bg-on-primary/15 text-on-primary-text font-bold border border-on-primary/30">
-                          Detected: {{ templateShortLabel(testDetails.detected_template) }}
-                        </span>
-                        <button
-                          v-if="!isHostFormLocked && host.device_template !== testDetails.detected_template"
-                          type="button"
-                          @click="host.device_template = testDetails.detected_template"
-                          class="underline text-on-primary-text font-semibold cursor-pointer"
-                        >
-                          Use template
-                        </button>
-                      </div>
-                    </div>
-                    <p v-if="testDetails.sys_descr" class="text-xs text-on-muted mt-1 break-words">{{ testDetails.sys_descr }}</p>
-                  </div>
-                  <div v-else class="font-semibold break-words">{{ testDetails.error }}</div>
-                </div>
-
-                <form @submit.prevent="saveHost" class="space-y-5">
-                  <div class="grid grid-cols-1 md:grid-cols-12 gap-5">
-                    <div class="md:col-span-5">
-                      <label class="block text-sm font-bold uppercase text-on-muted mb-1">Device Name</label>
-                      <input type="text" v-model="host.name" required placeholder="e.g. Mikrotik Core" 
-                             :disabled="isHostFormLocked"
-                             class="w-full bg-on-input border border-on-border rounded-lg p-2.5 text-on-text focus:border-on-primary outline-none transition disabled:opacity-60 disabled:cursor-not-allowed">
-                    </div>
-                    <div class="md:col-span-5">
-                      <label class="block text-sm font-bold uppercase text-on-muted mb-1">IP Address / Hostname</label>
-                      <input type="text" v-model="host.ip" required placeholder="192.168.88.1" 
-                             :disabled="isHostFormLocked"
-                             class="w-full bg-on-input border border-on-border rounded-lg p-2.5 text-on-text font-mono focus:border-on-primary outline-none transition disabled:opacity-60 disabled:cursor-not-allowed">
-                    </div>
-                    <div class="md:col-span-2">
-                      <label class="block text-sm font-bold uppercase text-on-muted mb-1">Port</label>
-                      <input type="number" v-model.number="host.snmp_port" min="1" max="65535" required placeholder="161"
-                             :disabled="isHostFormLocked"
-                             class="w-full bg-on-input border border-on-border rounded-lg p-2.5 text-on-text font-mono focus:border-on-primary outline-none transition disabled:opacity-60 disabled:cursor-not-allowed">
-                    </div>
-                  </div>
-
-                  <!-- Device Template & SNMP Version Row -->
-                  <div class="grid grid-cols-1 md:grid-cols-12 gap-5 items-start">
-                    <div class="md:col-span-5">
-                      <label class="block text-sm font-bold uppercase text-on-muted mb-2">SNMP Version</label>
-                      <div class="inline-flex bg-on-elevated p-1 rounded-xl border border-on-border-subtle gap-1"
-                           :class="{ 'opacity-60 pointer-events-none': isHostFormLocked }">
-                        <button
-                          type="button"
-                          @click="host.snmp_version = 'v2c'"
-                          class="px-4 py-1.5 rounded-lg text-sm font-bold transition cursor-pointer"
-                          :class="host.snmp_version === 'v2c'
-                            ? 'bg-on-primary text-on-primary-fg shadow-sm'
-                            : 'text-on-muted hover:text-on-text hover:bg-on-hover'"
-                        >
-                          SNMP v2c
-                        </button>
-                        <button
-                          type="button"
-                          @click="host.snmp_version = 'v3'"
-                          class="px-4 py-1.5 rounded-lg text-sm font-bold transition cursor-pointer"
-                          :class="host.snmp_version === 'v3'
-                            ? 'bg-on-primary text-on-primary-fg shadow-sm'
-                            : 'text-on-muted hover:text-on-text hover:bg-on-hover'"
-                        >
-                          SNMP v3
-                        </button>
-                      </div>
-                    </div>
-
-                    <div class="md:col-span-7">
-                      <label class="block text-sm font-bold uppercase text-on-muted mb-2">Device Template (CPU / RAM / Temp / Ports)</label>
-                      <select v-model="host.device_template" :disabled="isHostFormLocked"
-                              class="w-full bg-on-input border border-on-border rounded-lg p-2.5 text-on-text focus:border-on-primary outline-none transition disabled:opacity-60 disabled:cursor-not-allowed">
-                        <option v-for="tpl in deviceTemplates" :key="tpl.id" :value="tpl.id">
-                          {{ tpl.label }}
-                        </option>
-                      </select>
-                      <p class="text-xs text-on-subtle mt-1.5">
-                        {{ selectedTemplateDescription }}
-                      </p>
-                    </div>
-                  </div>
-
-                  <!-- SNMP v2c Fields -->
-                  <div v-if="host.snmp_version === 'v2c'" class="bg-on-elevated/60 border border-on-border-subtle rounded-xl p-4 space-y-3">
+              <div
+                v-if="testDetails"
+                class="mb-5 px-4 py-3 rounded-xl border text-sm"
+                :class="status === 'online'
+                  ? 'bg-on-accent/10 border-on-accent/35 text-on-text'
+                  : 'bg-red-500/10 border-red-500/30 text-red-500'"
+              >
+                <div v-if="status === 'online'">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
                     <div>
-                      <label class="block text-sm font-bold uppercase text-on-muted mb-1">Community String</label>
-                      <input type="text" v-model="host.community" required placeholder="public" 
+                      <span class="font-bold text-on-accent-text">SNMP Reply:</span>
+                      <span v-if="testDetails.sys_name" class="font-semibold ml-1.5">{{ testDetails.sys_name }}</span>
+                    </div>
+                    <div v-if="testDetails.detected_template" class="flex items-center gap-2 text-xs">
+                      <span class="px-2 py-0.5 rounded-full bg-on-primary/15 text-on-primary-text font-bold border border-on-primary/30">
+                        Detected: {{ templateShortLabel(testDetails.detected_template) }}
+                      </span>
+                      <button
+                        v-if="!isHostFormLocked && host.device_template !== testDetails.detected_template"
+                        type="button"
+                        @click="host.device_template = testDetails.detected_template"
+                        class="underline text-on-primary-text font-semibold cursor-pointer"
+                      >
+                        Use template
+                      </button>
+                    </div>
+                  </div>
+                  <p v-if="testDetails.sys_descr" class="text-xs text-on-muted mt-1 break-words">{{ testDetails.sys_descr }}</p>
+                </div>
+                <div v-else class="font-semibold break-words">{{ testDetails.error }}</div>
+              </div>
+
+              <form id="host-editor-form" @submit.prevent="saveHost" class="space-y-5">
+                <div class="grid grid-cols-1 md:grid-cols-12 gap-4">
+                  <div class="md:col-span-5">
+                    <label class="block text-xs font-bold uppercase text-on-muted mb-1">Device Name</label>
+                    <input type="text" v-model="host.name" required placeholder="e.g. Mikrotik Core"
+                           :disabled="isHostFormLocked"
+                           class="w-full bg-on-input border border-on-border rounded-lg p-2.5 text-on-text focus:border-on-primary outline-none transition disabled:opacity-60 disabled:cursor-not-allowed">
+                  </div>
+                  <div class="md:col-span-5">
+                    <label class="block text-xs font-bold uppercase text-on-muted mb-1">IP Address / Hostname</label>
+                    <input type="text" v-model="host.ip" required placeholder="192.168.88.1"
+                           :disabled="isHostFormLocked"
+                           class="w-full bg-on-input border border-on-border rounded-lg p-2.5 text-on-text font-mono focus:border-on-primary outline-none transition disabled:opacity-60 disabled:cursor-not-allowed">
+                  </div>
+                  <div class="md:col-span-2">
+                    <label class="block text-xs font-bold uppercase text-on-muted mb-1">Port</label>
+                    <input type="number" v-model.number="host.snmp_port" min="1" max="65535" required placeholder="161"
+                           :disabled="isHostFormLocked"
+                           class="w-full bg-on-input border border-on-border rounded-lg p-2.5 text-on-text font-mono focus:border-on-primary outline-none transition disabled:opacity-60 disabled:cursor-not-allowed">
+                  </div>
+                </div>
+
+                <div class="grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
+                  <div class="md:col-span-5">
+                    <label class="block text-xs font-bold uppercase text-on-muted mb-2">SNMP Version</label>
+                    <div class="inline-flex bg-on-elevated p-1 rounded-xl border border-on-border-subtle gap-1"
+                         :class="{ 'opacity-60 pointer-events-none': isHostFormLocked }">
+                      <button
+                        type="button"
+                        @click="host.snmp_version = 'v2c'"
+                        class="px-4 py-1.5 rounded-lg text-sm font-bold transition cursor-pointer"
+                        :class="host.snmp_version === 'v2c'
+                          ? 'bg-on-primary text-on-primary-fg shadow-sm'
+                          : 'text-on-muted hover:text-on-text hover:bg-on-hover'"
+                      >
+                        SNMP v2c
+                      </button>
+                      <button
+                        type="button"
+                        @click="host.snmp_version = 'v3'"
+                        class="px-4 py-1.5 rounded-lg text-sm font-bold transition cursor-pointer"
+                        :class="host.snmp_version === 'v3'
+                          ? 'bg-on-primary text-on-primary-fg shadow-sm'
+                          : 'text-on-muted hover:text-on-text hover:bg-on-hover'"
+                      >
+                        SNMP v3
+                      </button>
+                    </div>
+                  </div>
+
+                  <div class="md:col-span-7">
+                    <label class="block text-xs font-bold uppercase text-on-muted mb-2">Device Template (CPU / RAM / Temp / Ports)</label>
+                    <select v-model="host.device_template" :disabled="isHostFormLocked"
+                            class="w-full bg-on-input border border-on-border rounded-lg p-2.5 text-sm text-on-text focus:border-on-primary outline-none transition disabled:opacity-60 disabled:cursor-not-allowed">
+                      <option v-for="tpl in deviceTemplates" :key="tpl.id" :value="tpl.id">
+                        {{ tpl.label }}
+                      </option>
+                    </select>
+                    <p class="text-xs text-on-subtle mt-1">{{ selectedTemplateDescription }}</p>
+                  </div>
+                </div>
+
+                <!-- SNMP v2c Fields -->
+                <div v-if="host.snmp_version === 'v2c'" class="bg-on-elevated/60 border border-on-border-subtle rounded-xl p-4">
+                  <label class="block text-xs font-bold uppercase text-on-muted mb-1">Community String</label>
+                  <input type="text" v-model="host.community" required placeholder="public"
+                         :disabled="isHostFormLocked"
+                         class="w-full bg-on-input border border-on-border rounded-lg p-2.5 text-on-text focus:border-on-primary outline-none transition disabled:opacity-60 disabled:cursor-not-allowed">
+                  <p class="text-xs text-on-subtle mt-1.5">
+                    Read-only SNMP community string (UDP port {{ host.snmp_port || 161 }}).
+                  </p>
+                </div>
+
+                <!-- SNMP v3 Fields -->
+                <div v-else class="bg-on-elevated/60 border border-on-border-subtle rounded-xl p-4 space-y-4">
+                  <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div>
+                      <label class="block text-xs font-bold uppercase text-on-muted mb-1">SNMPv3 Username</label>
+                      <input type="text" v-model="host.snmp_v3_username" required placeholder="e.g. opennetwork-ro"
                              :disabled="isHostFormLocked"
                              class="w-full bg-on-input border border-on-border rounded-lg p-2.5 text-on-text focus:border-on-primary outline-none transition disabled:opacity-60 disabled:cursor-not-allowed">
-                      <p class="text-xs text-on-subtle mt-1.5">
-                        Standard read-only community configured on your router, switch, or AP (UDP port {{ host.snmp_port || 161 }}).
-                      </p>
+                    </div>
+                    <div>
+                      <label class="block text-xs font-bold uppercase text-on-muted mb-1">Security Level</label>
+                      <select v-model="host.snmp_v3_security_level" :disabled="isHostFormLocked"
+                              class="w-full bg-on-input border border-on-border rounded-lg p-2.5 text-on-text focus:border-on-primary outline-none transition disabled:opacity-60 disabled:cursor-not-allowed">
+                        <option value="noAuthNoPriv">noAuthNoPriv (Username only)</option>
+                        <option value="authNoPriv">authNoPriv (Authentication)</option>
+                        <option value="authPriv">authPriv (Authentication + Encryption)</option>
+                      </select>
                     </div>
                   </div>
 
-                  <!-- SNMP v3 Fields -->
-                  <div v-else class="bg-on-elevated/60 border border-on-border-subtle rounded-xl p-4 space-y-4">
-                    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      <div>
-                        <label class="block text-sm font-bold uppercase text-on-muted mb-1">SNMPv3 Username</label>
-                        <input type="text" v-model="host.snmp_v3_username" required placeholder="e.g. opennetwork-ro"
+                  <div v-if="host.snmp_v3_security_level === 'authNoPriv' || host.snmp_v3_security_level === 'authPriv'"
+                       class="grid grid-cols-1 md:grid-cols-2 gap-4 pt-3 border-t border-on-border-subtle">
+                    <div>
+                      <label class="block text-xs font-bold uppercase text-on-muted mb-1">Auth Protocol</label>
+                      <select v-model="host.snmp_v3_auth_protocol" :disabled="isHostFormLocked"
+                              class="w-full bg-on-input border border-on-border rounded-lg p-2.5 text-on-text focus:border-on-primary outline-none transition disabled:opacity-60 disabled:cursor-not-allowed">
+                        <option value="SHA">SHA (SHA-1)</option>
+                        <option value="SHA256">SHA-256</option>
+                        <option value="SHA512">SHA-512</option>
+                        <option value="SHA384">SHA-384</option>
+                        <option value="SHA224">SHA-224</option>
+                        <option value="MD5">MD5</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label class="block text-xs font-bold uppercase text-on-muted mb-1">Auth Password</label>
+                      <div class="relative">
+                        <input :type="showV3Secrets ? 'text' : 'password'" v-model="host.snmp_v3_auth_password" required placeholder="Authentication passphrase"
                                :disabled="isHostFormLocked"
-                               class="w-full bg-on-input border border-on-border rounded-lg p-2.5 text-on-text focus:border-on-primary outline-none transition disabled:opacity-60 disabled:cursor-not-allowed">
-                      </div>
-                      <div>
-                        <label class="block text-sm font-bold uppercase text-on-muted mb-1">Security Level</label>
-                        <select v-model="host.snmp_v3_security_level" :disabled="isHostFormLocked"
-                                class="w-full bg-on-input border border-on-border rounded-lg p-2.5 text-on-text focus:border-on-primary outline-none transition disabled:opacity-60 disabled:cursor-not-allowed">
-                          <option value="noAuthNoPriv">noAuthNoPriv (Username only)</option>
-                          <option value="authNoPriv">authNoPriv (Authentication)</option>
-                          <option value="authPriv">authPriv (Authentication + Encryption)</option>
-                        </select>
-                      </div>
-                    </div>
-
-                    <!-- Auth Protocol & Password -->
-                    <div v-if="host.snmp_v3_security_level === 'authNoPriv' || host.snmp_v3_security_level === 'authPriv'"
-                         class="grid grid-cols-1 md:grid-cols-2 gap-4 pt-3 border-t border-on-border-subtle">
-                      <div>
-                        <label class="block text-sm font-bold uppercase text-on-muted mb-1">Auth Protocol</label>
-                        <select v-model="host.snmp_v3_auth_protocol" :disabled="isHostFormLocked"
-                                class="w-full bg-on-input border border-on-border rounded-lg p-2.5 text-on-text focus:border-on-primary outline-none transition disabled:opacity-60 disabled:cursor-not-allowed">
-                          <option value="SHA">SHA (SHA-1)</option>
-                          <option value="SHA256">SHA-256</option>
-                          <option value="SHA512">SHA-512</option>
-                          <option value="SHA384">SHA-384</option>
-                          <option value="SHA224">SHA-224</option>
-                          <option value="MD5">MD5</option>
-                        </select>
-                      </div>
-                      <div>
-                        <label class="block text-sm font-bold uppercase text-on-muted mb-1">Auth Password</label>
-                        <div class="relative">
-                          <input :type="showV3Secrets ? 'text' : 'password'" v-model="host.snmp_v3_auth_password" required placeholder="Authentication passphrase"
-                                 :disabled="isHostFormLocked"
-                                 class="w-full bg-on-input border border-on-border rounded-lg p-2.5 pr-16 text-on-text focus:border-on-primary outline-none transition disabled:opacity-60 disabled:cursor-not-allowed">
-                          <button type="button" @click="showV3Secrets = !showV3Secrets"
-                                  class="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs font-bold uppercase text-on-muted hover:text-on-text cursor-pointer">
-                            {{ showV3Secrets ? 'Hide' : 'Show' }}
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-
-                    <!-- Privacy Protocol & Password -->
-                    <div v-if="host.snmp_v3_security_level === 'authPriv'"
-                         class="grid grid-cols-1 md:grid-cols-2 gap-4 pt-3 border-t border-on-border-subtle">
-                      <div>
-                        <label class="block text-sm font-bold uppercase text-on-muted mb-1">Privacy Protocol</label>
-                        <select v-model="host.snmp_v3_priv_protocol" :disabled="isHostFormLocked"
-                                class="w-full bg-on-input border border-on-border rounded-lg p-2.5 text-on-text focus:border-on-primary outline-none transition disabled:opacity-60 disabled:cursor-not-allowed">
-                          <option value="AES">AES (AES-128)</option>
-                          <option value="AES256">AES-256</option>
-                          <option value="AES192">AES-192</option>
-                          <option value="DES">DES</option>
-                        </select>
-                      </div>
-                      <div>
-                        <label class="block text-sm font-bold uppercase text-on-muted mb-1">Privacy Password</label>
-                        <div class="relative">
-                          <input :type="showV3Secrets ? 'text' : 'password'" v-model="host.snmp_v3_priv_password" required placeholder="Encryption passphrase"
-                                 :disabled="isHostFormLocked"
-                                 class="w-full bg-on-input border border-on-border rounded-lg p-2.5 pr-16 text-on-text focus:border-on-primary outline-none transition disabled:opacity-60 disabled:cursor-not-allowed">
-                          <button type="button" @click="showV3Secrets = !showV3Secrets"
-                                  class="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs font-bold uppercase text-on-muted hover:text-on-text cursor-pointer">
-                            {{ showV3Secrets ? 'Hide' : 'Show' }}
-                          </button>
-                        </div>
+                               class="w-full bg-on-input border border-on-border rounded-lg p-2.5 pr-16 text-on-text focus:border-on-primary outline-none transition disabled:opacity-60 disabled:cursor-not-allowed">
+                        <button type="button" @click="showV3Secrets = !showV3Secrets"
+                                class="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs font-bold uppercase text-on-muted hover:text-on-text cursor-pointer">
+                          {{ showV3Secrets ? 'Hide' : 'Show' }}
+                        </button>
                       </div>
                     </div>
                   </div>
 
-                  <div class="flex items-center gap-3 pt-2" :class="{'opacity-60 pointer-events-none': isHostFormLocked}">
-                    <input type="checkbox" id="enabled" v-model="host.enabled" class="w-4 h-4 accent-on-primary rounded">
-                    <label for="enabled" class="text-sm font-semibold text-on-text">Enable Polling Engine for this Host</label>
+                  <div v-if="host.snmp_v3_security_level === 'authPriv'"
+                       class="grid grid-cols-1 md:grid-cols-2 gap-4 pt-3 border-t border-on-border-subtle">
+                    <div>
+                      <label class="block text-xs font-bold uppercase text-on-muted mb-1">Privacy Protocol</label>
+                      <select v-model="host.snmp_v3_priv_protocol" :disabled="isHostFormLocked"
+                              class="w-full bg-on-input border border-on-border rounded-lg p-2.5 text-on-text focus:border-on-primary outline-none transition disabled:opacity-60 disabled:cursor-not-allowed">
+                        <option value="AES">AES (AES-128)</option>
+                        <option value="AES256">AES-256</option>
+                        <option value="AES192">AES-192</option>
+                        <option value="DES">DES</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label class="block text-xs font-bold uppercase text-on-muted mb-1">Privacy Password</label>
+                      <div class="relative">
+                        <input :type="showV3Secrets ? 'text' : 'password'" v-model="host.snmp_v3_priv_password" required placeholder="Encryption passphrase"
+                               :disabled="isHostFormLocked"
+                               class="w-full bg-on-input border border-on-border rounded-lg p-2.5 pr-16 text-on-text focus:border-on-primary outline-none transition disabled:opacity-60 disabled:cursor-not-allowed">
+                        <button type="button" @click="showV3Secrets = !showV3Secrets"
+                                class="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs font-bold uppercase text-on-muted hover:text-on-text cursor-pointer">
+                          {{ showV3Secrets ? 'Hide' : 'Show' }}
+                        </button>
+                      </div>
+                    </div>
                   </div>
+                </div>
 
-                  <div class="pt-4 flex flex-wrap justify-end gap-3 border-t border-on-border-subtle mt-4">
-                    <button type="button" @click="testConnection" :disabled="status === 'testing' || !host.ip"
-                            class="px-4 py-2 bg-on-elevated hover:bg-on-hover border border-on-border text-on-text rounded-lg font-semibold transition cursor-pointer disabled:opacity-50">
-                      {{ status === 'testing' ? 'Testing SNMP...' : 'Test Connection' }}
-                    </button>
-                    <button v-if="isEditingHost && selectedHostId" type="button" @click="cancelHostEdit" class="px-4 py-2 bg-red-500/15 hover:bg-red-500/25 text-red-500 border border-red-500/30 rounded-lg font-semibold transition cursor-pointer">
-                      Cancel
-                    </button>
-                    <button v-if="isEditingHost && selectedHostId && currentUserRole !== 'guest'" type="button" @click="deleteHost" class="px-4 py-2 bg-red-600 hover:bg-red-500 text-white rounded-lg font-bold transition shadow-lg shadow-red-500/20 cursor-pointer">
+                <label class="flex items-center gap-3 p-3.5 rounded-xl border border-on-border-subtle bg-on-elevated cursor-pointer" :class="{'opacity-60 pointer-events-none': isHostFormLocked}">
+                  <input type="checkbox" v-model="host.enabled" class="w-4 h-4 accent-on-primary rounded">
+                  <span class="text-sm font-semibold text-on-text">Enable Polling Engine for this Host</span>
+                </label>
+              </form>
+
+              <template #footer>
+                <div class="flex flex-wrap items-center justify-between gap-3">
+                  <button type="button" @click="testConnection" :disabled="status === 'testing' || !host.ip"
+                          class="px-4 py-2 bg-on-surface hover:bg-on-hover border border-on-border text-on-text rounded-lg font-semibold text-sm transition cursor-pointer disabled:opacity-50">
+                    {{ status === 'testing' ? 'Testing SNMP...' : 'Test Connection' }}
+                  </button>
+                  <div class="flex flex-wrap items-center gap-2.5">
+                    <button v-if="selectedHostId && currentUserRole !== 'guest'" type="button" @click="deleteHost"
+                            class="px-4 py-2 bg-red-500/15 hover:bg-red-500/25 text-red-500 border border-red-500/30 rounded-lg font-bold text-sm transition cursor-pointer">
                       Delete Host
                     </button>
-                    <button v-if="isEditingHost && currentUserRole !== 'guest'" type="submit" class="px-4 py-2 bg-on-primary hover:opacity-90 text-on-primary-fg rounded-lg font-bold transition shadow-sm cursor-pointer">
-                      {{ selectedHostId ? 'Update Device' : 'Save Host' }}
+                    <button type="button" @click="showHostModal = false"
+                            class="px-4 py-2 bg-on-surface hover:bg-on-hover border border-on-border text-on-muted rounded-lg font-semibold text-sm transition cursor-pointer">
+                      Cancel
                     </button>
-                  </div>
-                </form>
-
-                <div v-if="selectedHostId" class="mt-10 pt-8 border-t border-on-border">
-                  <div class="flex justify-between items-center mb-6">
-                    <div>
-                      <h3 class="text-xl font-bold text-on-text">Network Interfaces</h3>
-                      <p class="text-sm text-on-muted mt-1">Toggle which ports should be actively graphed on the Dashboard.</p>
-                    </div>
-                    <button @click="refreshHostPorts" :disabled="isLoadingInterfaces" type="button" 
-                            class="px-3 py-2 bg-on-elevated hover:bg-on-hover text-on-text text-sm font-bold uppercase tracking-wider rounded-lg border border-on-border transition-colors shadow-sm cursor-pointer disabled:opacity-50">
-                      {{ isLoadingInterfaces ? 'Discovering...' : 'Refresh Ports' }}
+                    <button v-if="currentUserRole !== 'guest'" type="submit" form="host-editor-form"
+                            class="px-5 py-2 bg-on-primary hover:opacity-90 text-on-primary-fg rounded-lg font-bold text-sm transition shadow-sm cursor-pointer">
+                      {{ selectedHostId ? 'Update Host' : 'Save Host' }}
                     </button>
-                  </div>
-
-                  <div v-if="isLoadingInterfaces" class="flex justify-center items-center py-8">
-                    <div class="w-8 h-8 border-2 border-on-primary border-t-transparent rounded-full animate-spin"></div>
-                  </div>
-                  
-                  <div v-else-if="hostInterfaces.length === 0" class="bg-on-elevated border border-on-border-subtle p-8 rounded-xl text-center flex flex-col items-center">
-                    <span class="text-on-muted text-sm font-semibold">No interfaces found for this device.</span>
-                    <span class="text-on-subtle text-sm mt-1">Make sure SNMP is configured correctly and the device is actively reachable.</span>
-                  </div>
-
-                  <div v-else class="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-[400px] overflow-y-auto pr-2 custom-scrollbar">
-                    <div v-for="iface in hostInterfaces" :key="iface.id" 
-                        class="flex items-center justify-between p-3.5 rounded-xl border transition-all duration-300"
-                        :class="iface.monitoring ? 'bg-on-primary/10 border-on-primary/40 shadow-sm' : 'bg-on-elevated border-on-border-subtle hover:border-on-border'">
-                      
-                      <div class="flex items-center gap-3 overflow-hidden">
-                        <div :class="iface.monitoring ? 'text-on-primary-text' : 'text-on-subtle'">
-                          <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 9l3 3-3 3m5 0h3M5 20h14a2 2 0 002-2V6a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" /></svg>
-                        </div>
-                        <div class="truncate">
-                          <div class="text-sm font-bold text-on-text truncate" :title="iface.name">{{ iface.name }}</div>
-                        </div>
-                      </div>
-
-                      <label v-if="currentUserRole !== 'guest'" class="relative inline-flex items-center cursor-pointer ml-4 shrink-0">
-                        <input type="checkbox" v-model="iface.monitoring" @change="toggleInterface(iface)" class="sr-only peer">
-                        <div class="w-9 h-5 bg-on-border peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-on-accent"></div>
-                      </label>
-                      <span v-else class="text-sm text-on-subtle uppercase">{{ iface.monitoring ? 'Monitored' : 'Ignored' }}</span>
-                    </div>
                   </div>
                 </div>
+              </template>
+            </AppModal>
+
+            <!-- NETWORK INTERFACES (PORTS) POPUP MODAL -->
+            <AppModal
+              :open="showPortsModal"
+              :title="`Network Interfaces — ${host.name}`"
+              subtitle="Toggle which ports should be actively graphed on the Bandwidth Dashboard."
+              size="lg"
+              @close="showPortsModal = false"
+            >
+              <template #header-extra>
+                <button
+                  @click="refreshHostPorts"
+                  :disabled="isLoadingInterfaces"
+                  type="button"
+                  class="px-3 py-1.5 bg-on-elevated hover:bg-on-hover text-on-text text-xs font-bold uppercase tracking-wider rounded-lg border border-on-border transition cursor-pointer disabled:opacity-50"
+                >
+                  {{ isLoadingInterfaces ? 'Discovering...' : 'Refresh Ports' }}
+                </button>
+              </template>
+
+              <div v-if="isLoadingInterfaces" class="flex justify-center items-center py-12">
+                <div class="w-8 h-8 border-2 border-on-primary border-t-transparent rounded-full animate-spin"></div>
               </div>
-            </div>
+
+              <div v-else-if="hostInterfaces.length === 0" class="bg-on-elevated border border-on-border-subtle p-8 rounded-xl text-center">
+                <span class="block text-on-muted text-sm font-semibold">No interfaces found for this device.</span>
+                <span class="block text-on-subtle text-xs mt-1">Click "Refresh Ports" above or verify SNMP connectivity in Edit Host.</span>
+              </div>
+
+              <div v-else class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div
+                  v-for="iface in hostInterfaces"
+                  :key="iface.id"
+                  class="flex items-center justify-between p-3.5 rounded-xl border transition"
+                  :class="iface.monitoring ? 'bg-on-primary/10 border-on-primary/40 shadow-xs' : 'bg-on-elevated border-on-border-subtle hover:border-on-border'"
+                >
+                  <div class="flex items-center gap-3 overflow-hidden">
+                    <div :class="iface.monitoring ? 'text-on-primary-text' : 'text-on-subtle'">
+                      <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 9l3 3-3 3m5 0h3M5 20h14a2 2 0 002-2V6a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" /></svg>
+                    </div>
+                    <div class="truncate">
+                      <div class="text-sm font-bold text-on-text truncate" :title="iface.name">{{ iface.name }}</div>
+                    </div>
+                  </div>
+
+                  <label v-if="currentUserRole !== 'guest'" class="relative inline-flex items-center cursor-pointer ml-4 shrink-0">
+                    <input type="checkbox" v-model="iface.monitoring" @change="toggleInterface(iface)" class="sr-only peer">
+                    <div class="w-9 h-5 bg-on-border peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-on-accent"></div>
+                  </label>
+                  <span v-else class="text-xs text-on-subtle uppercase">{{ iface.monitoring ? 'Monitored' : 'Ignored' }}</span>
+                </div>
+              </div>
+            </AppModal>
           </div>
 
-          <div v-if="activeTab === 'alerts'" class="animate-fade-in space-y-6">
-              <div class="bg-on-surface border border-on-border rounded-xl p-6 shadow-xl">
-              <div class="mb-6 border-b border-on-border-subtle pb-4 flex justify-between items-center">
-                <div class="flex items-center gap-4">
-                  <h3 class="text-xl font-bold text-on-text">Global Alert Engine</h3>
-                  <button v-if="!isEditingAlerts && currentUserRole !== 'guest'" @click="isEditingAlerts = true" 
-                          class="text-sm bg-on-elevated hover:bg-on-hover text-on-text border border-on-border px-3 py-1 rounded-full transition cursor-pointer">
-                    ✏️ Edit Rules
+          <!-- ===== TOOL 1: ALERT RULES DIRECTORY + POPUP MODAL ===== -->
+          <div v-if="activeTab === 'alerts'" class="animate-fade-in space-y-4">
+            <div v-if="globalAlerts.length === 0" class="text-center py-14 px-6 border border-dashed border-on-border rounded-2xl bg-on-surface/50">
+              <p class="text-base font-bold text-on-text">No bandwidth alert rules configured yet</p>
+              <p class="text-sm text-on-muted mt-1">Click "+ Add New Rule" above to alert when interface traffic exceeds your threshold.</p>
+            </div>
+
+            <div v-else class="space-y-3">
+              <div
+                v-for="(rule, index) in globalAlerts"
+                :key="index"
+                class="bg-on-surface border border-on-border hover:border-on-primary/40 rounded-xl p-4 transition flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-xs"
+              >
+                <div class="min-w-0 flex-1 space-y-1.5">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <span
+                      class="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full"
+                      :class="rule.enabled ? 'bg-on-accent text-on-accent-fg' : 'bg-on-elevated text-on-subtle border border-on-border'"
+                    >
+                      {{ rule.enabled ? 'Enabled' : 'Paused' }}
+                    </span>
+                    <span class="font-bold text-on-text">{{ hostNameById(rule.host_id) }}</span>
+                    <span class="text-xs font-mono px-2 py-0.5 rounded bg-on-elevated border border-on-border-subtle text-on-muted">
+                      {{ (rule.ports || []).filter(Boolean).join(' + ') || 'No interface' }}
+                    </span>
+                    <span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-on-primary/12 text-on-primary-text border border-on-primary/30">
+                      {{ rule.direction }}
+                    </span>
+                  </div>
+                  <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-on-muted">
+                    <span class="flex items-center gap-1.5">
+                      <span class="w-2 h-2 rounded-full bg-red-500"></span>
+                      Alert &gt; <strong class="text-on-text">{{ rule.alert_threshold_mbps }} Mbps</strong> for {{ rule.alert_duration_mins }}m
+                    </span>
+                    <span class="flex items-center gap-1.5">
+                      <span class="w-2 h-2 rounded-full bg-on-accent"></span>
+                      Recover &lt; <strong class="text-on-text">{{ rule.recovery_threshold_mbps }} Mbps</strong> for {{ rule.recovery_duration_mins }}m
+                    </span>
+                  </div>
+                </div>
+
+                <div class="flex items-center gap-2 shrink-0">
+                  <button
+                    v-if="currentUserRole !== 'guest'"
+                    type="button"
+                    @click="openEditAlertModal(index)"
+                    class="px-3 py-1.5 rounded-lg bg-on-primary/12 hover:bg-on-primary/20 border border-on-primary/35 text-xs font-bold text-on-primary-text transition cursor-pointer"
+                  >
+                    Edit
                   </button>
-                </div>
-              </div>
-
-              <div v-if="globalAlerts.length === 0" class="text-center py-12 text-on-subtle border border-dashed border-on-border rounded-xl">
-                No alert rules configured yet. Click "Edit Rules" to add one.
-              </div>
-
-              <div class="space-y-8">
-                <div v-for="(rule, index) in globalAlerts" :key="index" class="bg-on-elevated border border-on-border rounded-xl p-5 relative shadow-inner">
-                  
-                  <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 mb-5 border-b border-on-border-subtle pb-5 items-end">
-                    
-                    <div class="lg:col-span-1 flex items-center h-full pb-3 pl-1">
-                      <input type="checkbox" v-model="rule.enabled" :disabled="!isEditingAlerts" class="w-5 h-5 accent-on-primary rounded cursor-pointer disabled:cursor-not-allowed">
-                    </div>
-                    
-                    <div class="lg:col-span-4">
-                      <label class="block text-sm font-bold uppercase text-on-muted mb-1.5">Target Host</label>
-                      <select v-model="rule.host_id" @change="updatePortsForRule(rule)" :disabled="!isEditingAlerts" class="w-full bg-on-input border border-on-border rounded-lg p-2.5 text-on-text focus:border-on-primary outline-none disabled:opacity-60">
-                        <option value="" disabled>Select Host...</option>
-                        <option v-for="h in hostsList" :key="h.id" :value="h.id">{{ h.name }}</option>
-                      </select>
-                    </div>
-
-                <div class="lg:col-span-4">
-                  <label class="block text-sm font-bold uppercase text-on-muted tracking-wider mb-1.5">Target Interface(s)</label>
-                  
-                  <div class="flex flex-col gap-2">
-                    <div v-for="(p, pIndex) in rule.ports" :key="pIndex" class="flex items-center gap-2">
-                      
-                      <select v-model="rule.ports[pIndex]" :disabled="!isEditingAlerts" class="bg-on-input text-on-text text-sm border border-on-border rounded-lg px-3 py-2.5 focus:outline-none focus:border-on-primary w-full disabled:opacity-60">
-                        <option disabled value="" v-if="!portCache[rule.host_id] || portCache[rule.host_id].length === 0" class="text-on-subtle italic">
-                          No interfaces found
-                        </option>
-                        <option v-for="iface in portCache[rule.host_id]" :key="iface.id" :value="iface.name" class="bg-on-surface text-on-text">
-                          {{ iface.name }}
-                        </option>
-                      </select>
-                      
-                      <button v-if="rule.ports.length > 1" @click="rule.ports.splice(pIndex, 1)" type="button" class="p-2 bg-red-500/10 text-red-500 hover:bg-red-500/25 rounded-lg border border-red-500/25 transition cursor-pointer" title="Remove Interface">
-                        <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20 12H4" /></svg>
-                      </button>
-
-                      <button v-if="pIndex === rule.ports.length - 1" @click="rule.ports.push('')" type="button" class="p-2 bg-on-primary/15 text-on-primary-text hover:bg-on-primary/25 rounded-lg border border-on-primary/35 transition cursor-pointer" title="Add Interface to Sum">
-                        <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" /></svg>
-                      </button>
-
-                    </div>
-                  </div>
-                </div>
-
-                    <div class="lg:col-span-2">
-                      <label class="block text-sm font-bold uppercase text-on-muted mb-1.5">Direction</label>
-                      <select v-model="rule.direction" :disabled="!isEditingAlerts" class="w-full bg-on-input border border-on-border rounded-lg p-2.5 text-on-text focus:border-on-primary outline-none disabled:opacity-60">
-                        <option value="download">Download</option>
-                        <option value="upload">Upload</option>
-                      </select>
-                    </div>
-
-                    <div class="lg:col-span-1 flex justify-end pb-1">
-                      <button v-if="!rule.is_default && isEditingAlerts" @click="removeAlertRule(index)" class="text-on-subtle hover:text-red-500 p-2 rounded-lg hover:bg-red-500/10 transition cursor-pointer" title="Delete Rule">
-                        🗑️
-                      </button>
-                    </div>
-                  </div>
-
-                  <div class="grid grid-cols-1 xl:grid-cols-2 gap-6">
-                    <div class="space-y-4 bg-red-500/5 p-5 rounded-lg border border-red-500/20">
-                      <div class="flex items-center flex-wrap gap-3">
-                        <h4 class="text-sm font-bold text-red-500 flex items-center gap-2 mr-2">
-                          <span class="w-2 h-2 rounded-full bg-red-500"></span> Alert Trigger
-                        </h4>
-                        <span class="text-on-muted text-sm whitespace-nowrap">If speed ></span>
-                        <input type="number" v-model="rule.alert_threshold_mbps" :disabled="!isEditingAlerts" class="w-20 bg-on-input border border-on-border rounded-lg p-1.5 text-on-text text-center outline-none focus:border-red-500 disabled:opacity-60">
-                        <span class="text-on-muted text-sm whitespace-nowrap">Mbps for</span>
-                        <input type="number" v-model="rule.alert_duration_mins" :disabled="!isEditingAlerts" class="w-16 bg-on-input border border-on-border rounded-lg p-1.5 text-on-text text-center outline-none focus:border-red-500 disabled:opacity-60">
-                        <span class="text-on-muted text-sm whitespace-nowrap">mins</span>
-                      </div>
-                      <textarea v-model="rule.alert_template" :disabled="!isEditingAlerts" rows="2" class="w-full bg-on-input border border-on-border rounded-lg p-3 text-on-text text-sm focus:border-red-500 outline-none transition disabled:opacity-60 resize-y"></textarea>
-                    </div>
-
-                    <div class="space-y-4 bg-on-accent/5 p-5 rounded-lg border border-on-accent/30">
-                      <div class="flex items-center flex-wrap gap-3">
-                        <h4 class="text-sm font-bold text-on-text flex items-center gap-2 mr-2">
-                          <span class="w-2 h-2 rounded-full bg-on-accent"></span> Recovery Trigger
-                        </h4>
-                        <span class="text-on-muted text-sm whitespace-nowrap">Drops &lt;</span>
-                        <input type="number" v-model="rule.recovery_threshold_mbps" :disabled="!isEditingAlerts" class="w-20 bg-on-input border border-on-border rounded-lg p-1.5 text-on-text text-center outline-none focus:border-on-primary disabled:opacity-60">
-                        <span class="text-on-muted text-sm whitespace-nowrap">Mbps for</span>
-                        <input type="number" v-model="rule.recovery_duration_mins" :disabled="!isEditingAlerts" class="w-16 bg-on-input border border-on-border rounded-lg p-1.5 text-on-text text-center outline-none focus:border-on-primary disabled:opacity-60">
-                        <span class="text-on-muted text-sm whitespace-nowrap">mins</span>
-                      </div>
-                      <textarea v-model="rule.recovery_template" :disabled="!isEditingAlerts" rows="2" class="w-full bg-on-input border border-on-border rounded-lg p-3 text-on-text text-sm focus:border-on-primary outline-none transition disabled:opacity-60 resize-y"></textarea>
-                    </div>
-                  </div>
-                </div>
-
-                <div v-if="isEditingAlerts" class="pt-6 border-t border-on-border-subtle flex justify-end gap-3 mt-6">
-                  <button @click="cancelAlertsEdit" class="px-6 py-2.5 bg-red-500/15 hover:bg-red-500/25 text-red-500 border border-red-500/30 rounded-lg font-semibold transition text-sm cursor-pointer">
-                    Cancel Changes
-                  </button>
-                  <button @click="saveAlerts" class="px-6 py-2.5 bg-on-primary hover:opacity-90 text-on-primary-fg rounded-lg font-bold transition shadow-sm text-sm cursor-pointer">
-                    Save All Rules
+                  <button
+                    v-if="!rule.is_default && currentUserRole !== 'guest'"
+                    type="button"
+                    @click="deleteAlertRuleAt(index)"
+                    class="px-3 py-1.5 rounded-lg bg-red-500/10 hover:bg-red-500/20 border border-red-500/25 text-xs font-bold text-red-500 transition cursor-pointer"
+                  >
+                    Delete
                   </button>
                 </div>
               </div>
             </div>
+
+            <!-- ALERT RULE EDITOR POPUP MODAL -->
+            <AppModal
+              :open="showAlertModal"
+              :title="editingAlertIndex !== null ? 'Edit Bandwidth Alert Rule' : 'Add Bandwidth Alert Rule'"
+              subtitle="Triggers Telegram / Mattermost alerts when interface traffic breaches and recovers."
+              size="lg"
+              @close="showAlertModal = false"
+            >
+              <form id="alert-rule-form" @submit.prevent="saveAlertRuleModal" class="space-y-5">
+                <div class="grid grid-cols-1 md:grid-cols-12 gap-4">
+                  <div class="md:col-span-5">
+                    <label class="block text-xs font-bold uppercase text-on-muted mb-1">Target Host</label>
+                    <select v-model="alertForm.host_id" @change="updatePortsForRule(alertForm)" required class="w-full bg-on-input border border-on-border rounded-lg p-2.5 text-sm text-on-text focus:border-on-primary outline-none">
+                      <option value="" disabled>Select Host...</option>
+                      <option v-for="h in hostsList" :key="h.id" :value="h.id">{{ h.name }}</option>
+                    </select>
+                  </div>
+
+                  <div class="md:col-span-4">
+                    <label class="block text-xs font-bold uppercase text-on-muted mb-1">Target Interface(s)</label>
+                    <div class="flex flex-col gap-2">
+                      <div v-for="(p, pIndex) in alertForm.ports" :key="pIndex" class="flex items-center gap-1.5">
+                        <select v-model="alertForm.ports[pIndex]" required class="bg-on-input text-on-text text-sm border border-on-border rounded-lg px-2.5 py-2.5 focus:outline-none focus:border-on-primary w-full">
+                          <option disabled value="" v-if="!portCache[alertForm.host_id] || portCache[alertForm.host_id].length === 0">No interfaces found</option>
+                          <option v-for="iface in portCache[alertForm.host_id]" :key="iface.id" :value="iface.name">{{ iface.name }}</option>
+                        </select>
+                        <button v-if="alertForm.ports.length > 1" @click="alertForm.ports.splice(pIndex, 1)" type="button" class="p-2 bg-red-500/10 text-red-500 hover:bg-red-500/20 rounded-lg border border-red-500/25 transition cursor-pointer" title="Remove Interface">
+                          <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20 12H4" /></svg>
+                        </button>
+                        <button v-if="pIndex === alertForm.ports.length - 1" @click="alertForm.ports.push('')" type="button" class="p-2 bg-on-primary/15 text-on-primary-text hover:bg-on-primary/25 rounded-lg border border-on-primary/35 transition cursor-pointer" title="Add Interface to Sum">
+                          <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" /></svg>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="md:col-span-3">
+                    <label class="block text-xs font-bold uppercase text-on-muted mb-1">Direction</label>
+                    <select v-model="alertForm.direction" class="w-full bg-on-input border border-on-border rounded-lg p-2.5 text-sm text-on-text focus:border-on-primary outline-none">
+                      <option value="download">Download</option>
+                      <option value="upload">Upload</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div class="space-y-3 bg-red-500/5 p-4 rounded-xl border border-red-500/20">
+                    <div class="flex items-center flex-wrap gap-2">
+                      <h4 class="text-xs font-bold uppercase text-red-500 flex items-center gap-1.5 mr-1">
+                        <span class="w-2 h-2 rounded-full bg-red-500"></span> Alert Trigger
+                      </h4>
+                      <span class="text-on-muted text-xs">If &gt;</span>
+                      <input type="number" v-model.number="alertForm.alert_threshold_mbps" class="w-16 bg-on-input border border-on-border rounded-lg p-1 text-sm text-on-text text-center outline-none focus:border-red-500">
+                      <span class="text-on-muted text-xs">Mbps for</span>
+                      <input type="number" v-model.number="alertForm.alert_duration_mins" class="w-14 bg-on-input border border-on-border rounded-lg p-1 text-sm text-on-text text-center outline-none focus:border-red-500">
+                      <span class="text-on-muted text-xs">m</span>
+                    </div>
+                    <textarea v-model="alertForm.alert_template" rows="2" class="w-full bg-on-input border border-on-border rounded-lg p-2.5 text-on-text text-xs focus:border-red-500 outline-none resize-y"></textarea>
+                  </div>
+
+                  <div class="space-y-3 bg-on-accent/5 p-4 rounded-xl border border-on-accent/30">
+                    <div class="flex items-center flex-wrap gap-2">
+                      <h4 class="text-xs font-bold uppercase text-on-text flex items-center gap-1.5 mr-1">
+                        <span class="w-2 h-2 rounded-full bg-on-accent"></span> Recovery Trigger
+                      </h4>
+                      <span class="text-on-muted text-xs">Drops &lt;</span>
+                      <input type="number" v-model.number="alertForm.recovery_threshold_mbps" class="w-16 bg-on-input border border-on-border rounded-lg p-1 text-sm text-on-text text-center outline-none focus:border-on-primary">
+                      <span class="text-on-muted text-xs">Mbps for</span>
+                      <input type="number" v-model.number="alertForm.recovery_duration_mins" class="w-14 bg-on-input border border-on-border rounded-lg p-1 text-sm text-on-text text-center outline-none focus:border-on-primary">
+                      <span class="text-on-muted text-xs">m</span>
+                    </div>
+                    <textarea v-model="alertForm.recovery_template" rows="2" class="w-full bg-on-input border border-on-border rounded-lg p-2.5 text-on-text text-xs focus:border-on-primary outline-none resize-y"></textarea>
+                  </div>
+                </div>
+
+                <label class="flex items-center gap-3 p-3.5 rounded-xl border border-on-border-subtle bg-on-elevated cursor-pointer">
+                  <input type="checkbox" v-model="alertForm.enabled" class="w-4 h-4 accent-on-primary rounded">
+                  <span class="text-sm font-semibold text-on-text">Rule Enabled</span>
+                </label>
+              </form>
+
+              <template #footer>
+                <div class="flex justify-end gap-2.5">
+                  <button type="button" @click="showAlertModal = false" class="px-4 py-2 bg-on-surface hover:bg-on-hover border border-on-border text-on-muted rounded-lg font-semibold text-sm transition cursor-pointer">
+                    Cancel
+                  </button>
+                  <button type="submit" form="alert-rule-form" class="px-5 py-2 bg-on-primary hover:opacity-90 text-on-primary-fg rounded-lg font-bold text-sm transition shadow-sm cursor-pointer">
+                    Save Rule
+                  </button>
+                </div>
+              </template>
+            </AppModal>
           </div>
 
           <div v-if="activeTab === 'webhooks'" class="animate-fade-in space-y-6">
@@ -729,9 +828,10 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue'
 import { useDialog } from '../composables/useDialog'
+import AppModal from '../components/AppModal.vue'
 
 const dialog = useDialog()
-const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.0.6'
+const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.1.1'
 
 const props = defineProps({
   // 'bandwidth' = Tool 1 settings (hosts, alert rules); 'general' = shared settings
@@ -749,9 +849,13 @@ const showUserModal = ref(false)
 const isEditingUser = ref(false)
 const userForm = ref({ id: null, username: '', password: '', role: 'guest' })
 
-// --- EDIT STATE LOCKS ---
-const isEditingHost = ref(false)
-const isEditingAlerts = ref(false)
+// --- EDIT STATE & MODALS ---
+const showHostModal = ref(false)
+const showPortsModal = ref(false)
+const showAlertModal = ref(false)
+const editingAlertIndex = ref(null)
+const alertForm = ref({})
+const hostSearch = ref('')
 const isEditingWebhooks = ref(false)
 const isEditingDb = ref(false)
 
@@ -761,7 +865,22 @@ const status = ref('unknown')
 const testDetails = ref(null)
 const showV3Secrets = ref(false)
 
-const isHostFormLocked = computed(() => (selectedHostId.value !== null && !isEditingHost.value) || currentUserRole.value === 'guest')
+const isHostFormLocked = computed(() => currentUserRole.value === 'guest')
+
+const filteredHostsList = computed(() => {
+  const q = hostSearch.value.trim().toLowerCase()
+  if (!q) return hostsList.value
+  return hostsList.value.filter(h =>
+    h.name.toLowerCase().includes(q) ||
+    h.ip.toLowerCase().includes(q) ||
+    templateShortLabel(h.device_template).toLowerCase().includes(q)
+  )
+})
+
+const hostNameById = (id) => {
+  const found = hostsList.value.find(h => h.id === id)
+  return found ? found.name : (id ? `Host #${id}` : 'Unassigned Host')
+}
 
 const deviceTemplates = ref([
   { id: 'auto', label: 'Auto-Detect (Recommended)', vendor: 'Auto', description: 'Automatically identifies MikroTik, FortiGate, Cisco, UniFi, Ruijie, or TP-Link via SNMP.' },
@@ -943,12 +1062,9 @@ const canDeleteUser = (user) => {
 const fetchHosts = async () => {
   try {
     const apiUrl = '/api/hosts'
-    const res = await fetch(apiUrl, { headers: getAuthHeadersGet() }) 
+    const res = await fetch(apiUrl, { headers: getAuthHeadersGet() })
     if (res.ok) {
       hostsList.value = await res.json()
-      if (hostsList.value.length > 0 && !selectedHostId.value) {
-        selectHost(hostsList.value[0])
-      }
     }
   } catch (err) { console.error("Failed fetching hosts:", err) }
 }
@@ -1002,7 +1118,25 @@ const selectHost = (target) => {
     snmp_v3_priv_protocol: target.snmp_v3_priv_protocol || 'AES',
     device_template: target.device_template || 'auto'
   }
-  isEditingHost.value = false
+}
+
+const openEditHostModal = (target) => {
+  selectHost(target)
+  showHostModal.value = true
+}
+
+const openNewHostModal = () => {
+  selectedHostId.value = null
+  status.value = 'unknown'
+  testDetails.value = null
+  showV3Secrets.value = false
+  host.value = defaultHostForm()
+  showHostModal.value = true
+}
+
+const openPortsModal = (target) => {
+  selectHost(target)
+  showPortsModal.value = true
   fetchInterfaces(target.id)
 }
 
@@ -1025,8 +1159,9 @@ const deleteHost = async () => {
     if (res.ok) {
       const deletedName = host.value.name
       dialog.toast.success('Host deleted', `"${deletedName}" and its ports were removed.`)
-      await fetchHosts() 
-      resetFormForNew() 
+      showHostModal.value = false
+      selectedHostId.value = null
+      await fetchHosts()
     } else {
       const data = await res.json().catch(() => ({}))
       dialog.toast.error('Failed to delete host', data.error || 'Unknown error.')
@@ -1123,11 +1258,8 @@ const saveHost = async () => {
         isUpdate ? 'Host updated' : 'Host added',
         `"${host.value.name}" (${host.value.snmp_version.toUpperCase()}) saved and SNMP interface discovery started.`
       )
-      isEditingHost.value = false
+      showHostModal.value = false
       await fetchHosts()
-      const savedId = data.id || selectedHostId.value
-      const saved = hostsList.value.find(h => h.id === savedId)
-      if (saved) selectHost(saved)
     } else {
       dialog.toast.error('Failed to save host', data.error || 'Check device details and try again.')
     }
@@ -1185,42 +1317,73 @@ const updatePortsForRule = async (rule) => {
   if (rule.host_id) await fetchPortsForHost(rule.host_id)
 }
 
-const addAlertRule = () => { globalAlerts.value.push(createDefaultRule()) }
-const removeAlertRule = async (index) => {
+const openNewAlertModal = () => {
+  editingAlertIndex.value = null
+  alertForm.value = createDefaultRule()
+  showAlertModal.value = true
+}
+
+const openEditAlertModal = async (index) => {
+  const rule = globalAlerts.value[index]
+  if (!rule) return
+  editingAlertIndex.value = index
+  alertForm.value = {
+    ...rule,
+    ports: Array.isArray(rule.ports) && rule.ports.length ? [...rule.ports] : ['']
+  }
+  if (alertForm.value.host_id) {
+    await fetchPortsForHost(alertForm.value.host_id)
+  }
+  showAlertModal.value = true
+}
+
+const saveAlertRuleModal = async () => {
+  const nextRules = globalAlerts.value.map(r => ({ ...r, ports: [...(r.ports || [])] }))
+  const cleanRule = {
+    ...alertForm.value,
+    ports: (alertForm.value.ports || []).filter(Boolean)
+  }
+  if (!cleanRule.ports.length) cleanRule.ports = ['']
+  if (editingAlertIndex.value !== null) {
+    nextRules[editingAlertIndex.value] = cleanRule
+  } else {
+    nextRules.push(cleanRule)
+  }
+  const ok = await persistAlerts(nextRules, editingAlertIndex.value !== null ? 'Alert rule updated' : 'Alert rule added')
+  if (ok) showAlertModal.value = false
+}
+
+const deleteAlertRuleAt = async (index) => {
   const confirmed = await dialog.confirm({
-    variant: 'warning',
-    title: 'Remove alert rule?',
-    message: 'This alert rule will be removed from the list. Save your changes to apply.',
-    confirmText: 'Remove Rule',
-    cancelText: 'Keep Rule'
+    variant: 'danger',
+    title: 'Delete alert rule?',
+    message: 'This bandwidth alert rule will be permanently removed.',
+    confirmText: 'Delete Rule',
+    cancelText: 'Cancel'
   })
   if (!confirmed) return
-  globalAlerts.value.splice(index, 1)
+  const nextRules = globalAlerts.value.filter((_, i) => i !== index)
+  await persistAlerts(nextRules, 'Alert rule deleted')
 }
 
-const cancelAlertsEdit = () => {
-  fetchAllAlerts() 
-  isEditingAlerts.value = false
-}
-
-const saveAlerts = async () => {
+const persistAlerts = async (rulesPayload, toastTitle) => {
   try {
-    const apiUrl = '/api/alerts'
-    const res = await fetch(apiUrl, {
+    const res = await fetch('/api/alerts', {
       method: 'POST',
       headers: getAuthHeaders(),
-      body: JSON.stringify(globalAlerts.value)
+      body: JSON.stringify(rulesPayload)
     })
     if (res.ok) {
-      dialog.toast.success('Alert rules saved', 'Global bandwidth alert rules have been updated.')
-      isEditingAlerts.value = false
-      await fetchAllAlerts() 
-    } else {
-      dialog.toast.error('Save failed', 'Could not save alert rules to the database.')
+      dialog.toast.success(toastTitle, 'Bandwidth alert rules have been saved.')
+      await fetchAllAlerts()
+      return true
     }
+    dialog.toast.error('Save failed', 'Could not save alert rules to the database.')
+    return false
   } catch (err) {
     console.error("Failed saving alerts:", err)
     dialog.toast.error('Network error', 'Could not reach backend to save alert rules.')
+    return false
   }
 }
 

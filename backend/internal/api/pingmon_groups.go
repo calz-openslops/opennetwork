@@ -286,7 +286,7 @@ func GroupBulkAction(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"message": "Group monitors updated", "affected": len(mids)})
 
 	case "mute":
-		if _, err := db.DB.Exec(`UPDATE ping_groups SET alert_mode = ? WHERE id = ?`, pingmon.GroupAlertMuted, id); err != nil {
+		if _, err := db.DB.Exec(`UPDATE ping_groups SET alert_mode = ?, in_outage = 0, outage_since = '' WHERE id = ?`, pingmon.GroupAlertMuted, id); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to mute group"})
 			return
 		}
@@ -294,7 +294,7 @@ func GroupBulkAction(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"message": "Group alerts muted"})
 
 	case "unmute":
-		if _, err := db.DB.Exec(`UPDATE ping_groups SET alert_mode = ? WHERE id = ?`, pingmon.GroupAlertIndividual, id); err != nil {
+		if _, err := db.DB.Exec(`UPDATE ping_groups SET alert_mode = ?, in_outage = 0, outage_since = '' WHERE id = ?`, pingmon.GroupAlertIndividual, id); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to unmute group"})
 			return
 		}

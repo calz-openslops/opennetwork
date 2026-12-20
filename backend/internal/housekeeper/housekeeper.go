@@ -63,5 +63,17 @@ func RunCleanup() error {
 		log.Printf("[Housekeeper] 🧹 Purged %d old host health snapshots.", n)
 	}
 
+	// 5. Purge Tool 3 ping performance samples & events with the same retention policy
+	perfResult, err := db.DB.Exec(`DELETE FROM perf_samples WHERE timestamp < strftime('%Y-%m-%d %H:%M:%S', 'now', '-' || ? || ' days')`, daysStr)
+	if err != nil {
+		log.Printf("[Housekeeper Error] Failed to purge old ping performance samples: %v", err)
+		return err
+	}
+	if n, _ := perfResult.RowsAffected(); n > 0 {
+		log.Printf("[Housekeeper] 🧹 Purged %d old ping performance samples.", n)
+	}
+	_, _ = db.DB.Exec(`DELETE FROM perf_events WHERE timestamp < strftime('%Y-%m-%d %H:%M:%S', 'now', '-' || ? || ' days')`, daysStr)
+	_, _ = db.DB.Exec(`DELETE FROM speedtest_results WHERE timestamp < strftime('%Y-%m-%d %H:%M:%S', 'now', '-' || ? || ' days')`, daysStr)
+
 	return nil
 }

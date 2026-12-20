@@ -104,6 +104,28 @@ func SetupRouter() *gin.Engine {
 		protected.POST("/pingmon/docker/containers", ListDockerContainersHandler)
 		protected.POST("/pingmon/docker/test", TestDockerContainerHandler)
 
+		// Tool 3: Ping Performance Monitor (DNS / URL / Server latency analytics)
+		protected.GET("/perfmon/targets", GetPerfTargets)
+		protected.POST("/perfmon/targets", SavePerfTarget)
+		protected.DELETE("/perfmon/targets/:id", DeletePerfTarget)
+		protected.POST("/perfmon/targets/:id/toggle", TogglePerfTarget)
+		protected.POST("/perfmon/test", TestPerfProbe)
+		protected.GET("/perfmon/targets/:id/metrics", GetPerfMetrics)
+		protected.GET("/perfmon/compare", ComparePerfTargets)
+		protected.GET("/perfmon/events", GetPerfEvents)
+
+		// Tool 4: Speed Test (Local & Global bandwidth test)
+		protected.GET("/speedtest/config", GetSpeedtestConfig)
+		protected.POST("/speedtest/config", SaveSpeedtestConfig)
+		protected.GET("/speedtest/servers", GetSpeedtestServers)
+		protected.POST("/speedtest/ping-servers", PingSpeedtestServers)
+		protected.POST("/speedtest/run", RunSpeedtest)
+		protected.GET("/speedtest/status/:jobId", GetSpeedtestStatus)
+		protected.POST("/speedtest/cancel/:jobId", CancelSpeedtest)
+		protected.GET("/speedtest/history", GetSpeedtestHistory)
+		protected.DELETE("/speedtest/history/:id", DeleteSpeedtestHistoryItem)
+		protected.DELETE("/speedtest/history", ClearSpeedtestHistory)
+
 	}
 
 	// -------------------------------------------------------------
