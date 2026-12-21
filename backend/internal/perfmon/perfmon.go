@@ -490,7 +490,6 @@ func runProbeAndStore(t targetConfig, st *targetState) {
 
 	res := Probe(t.ProbeType, t.Target, t.PacketCount, t.TimeoutSec)
 	now := time.Now().UTC()
-	ts := now.Format(TimeLayout)
 
 	successInt := 0
 	if res.Success {
@@ -501,7 +500,7 @@ func runProbeAndStore(t targetConfig, st *targetState) {
 		INSERT INTO perf_samples (target_id, min_ms, avg_ms, max_ms, jitter_ms, packet_loss, status_code, success, message, timestamp)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		t.ID, nullableFloat(res.MinMs), nullableFloat(res.AvgMs), nullableFloat(res.MaxMs), nullableFloat(res.JitterMs),
-		res.PacketLoss, res.StatusCode, successInt, res.Message, ts,
+		res.PacketLoss, res.StatusCode, successInt, res.Message, now,
 	); err != nil {
 		log.Printf("[perfmon] failed saving sample for %s: %v", t.Name, err)
 	}
@@ -510,15 +509,14 @@ func runProbeAndStore(t targetConfig, st *targetState) {
 }
 
 func restoreAlertState(targetID int64, st *targetState) {
-	var severity, ts string
+	var severity string
+	var ts time.Time
 	err := db.DB.QueryRow(`
 		SELECT severity, timestamp FROM perf_events
 		WHERE target_id = ? ORDER BY timestamp DESC, id DESC LIMIT 1`, targetID).Scan(&severity, &ts)
 	if err == nil && severity != "" && severity != SeverityRecovered {
 		st.activeAlert = severity
-		if parsed, perr := time.Parse(TimeLayout, ts); perr == nil {
-			st.alertStartedAt = parsed
-		}
+		st.alertStartedAt = ts.UTC()
 	} else if err != nil && err != sql.ErrNoRows {
 		log.Printf("[perfmon] failed restoring alert state for target %d: %v", targetID, err)
 	}
@@ -599,7 +597,7 @@ func evaluateAndAlert(t targetConfig, st *targetState, res ProbeResult, now time
 			_, _ = db.DB.Exec(`
 				INSERT INTO perf_events (target_id, severity, avg_ms, jitter_ms, packet_loss, message, timestamp)
 				VALUES (?, ?, ?, ?, ?, ?, ?)`,
-				t.ID, severity, nullableFloat(res.AvgMs), nullableFloat(res.JitterMs), res.PacketLoss, degradedMsg, now.Format(TimeLayout))
+				t.ID, severity, nullableFloat(res.AvgMs), nullableFloat(res.JitterMs), res.PacketLoss, degradedMsg, now.UTC())
 
 			if t.Alert.Notify {
 				notify.Dispatch(formatPerfDegradedOnlineAlert(t, severity, reason, res, now))
@@ -632,7 +630,7 @@ func evaluateAndAlert(t targetConfig, st *targetState, res ProbeResult, now time
 		_, _ = db.DB.Exec(`
 			INSERT INTO perf_events (target_id, severity, avg_ms, jitter_ms, packet_loss, message, timestamp)
 			VALUES (?, ?, ?, ?, ?, ?, ?)`,
-			t.ID, severity, nullableFloat(res.AvgMs), nullableFloat(res.JitterMs), res.PacketLoss, reason, now.Format(TimeLayout))
+			t.ID, severity, nullableFloat(res.AvgMs), nullableFloat(res.JitterMs), res.PacketLoss, reason, now.UTC())
 
 		if t.Alert.Notify {
 			notify.Dispatch(formatPerfAlert(t, severity, "", reason, res, now, 0))
@@ -679,7 +677,7 @@ func evaluateAndAlert(t targetConfig, st *targetState, res ProbeResult, now time
 	_, _ = db.DB.Exec(`
 		INSERT INTO perf_events (target_id, severity, avg_ms, jitter_ms, packet_loss, message, timestamp)
 		VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		t.ID, SeverityRecovered, nullableFloat(res.AvgMs), nullableFloat(res.JitterMs), res.PacketLoss, recMsg, now.Format(TimeLayout))
+		t.ID, SeverityRecovered, nullableFloat(res.AvgMs), nullableFloat(res.JitterMs), res.PacketLoss, recMsg, now.UTC())
 
 	if t.Alert.Notify {
 		notify.Dispatch(formatPerfAlert(t, SeverityRecovered, prevAlert, recMsg, res, now, dur))

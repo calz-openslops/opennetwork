@@ -301,14 +301,15 @@ func GetSpeedtestHistory(c *gin.Context) {
 	for rows.Next() {
 		var r speedtest.Result
 		var localInt int
+		var rawTS interface{}
 		if err := rows.Scan(
 			&r.ID, &r.ServerID, &r.ServerName, &r.Sponsor, &r.City, &r.Country, &r.CountryCode, &localInt,
-			&r.PingMs, &r.JitterMs, &r.DownloadMbps, &r.UploadMbps, &r.BytesDownloaded, &r.BytesUploaded, &r.Timestamp,
+			&r.PingMs, &r.JitterMs, &r.DownloadMbps, &r.UploadMbps, &r.BytesDownloaded, &r.BytesUploaded, &rawTS,
 		); err != nil {
 			continue
 		}
 		r.IsLocal = localInt == 1
-		r.Timestamp = toISO(r.Timestamp)
+		r.Timestamp = toISO(rawTS)
 		list = append(list, r)
 	}
 	c.JSON(http.StatusOK, list)

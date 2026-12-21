@@ -39,6 +39,8 @@ func SetupRouter() *gin.Engine {
 	{
 		apiGroup.POST("/auth/login", LoginHandler)
 		apiGroup.GET("/auth/check", CheckAuthHandler)
+		// Tool 5 SSE live tail validates Bearer header or ?token= query param internally
+		apiGroup.GET("/logs/stream", StreamRouterLogs)
 	}
 
 	// --- SECURE PROTECTED ENDPOINTS ---
@@ -126,6 +128,21 @@ func SetupRouter() *gin.Engine {
 		protected.DELETE("/speedtest/history/:id", DeleteSpeedtestHistoryItem)
 		protected.DELETE("/speedtest/history", ClearSpeedtestHistory)
 
+		// Tool 5: Router Log Record (MikroTik, FortiGate, UniFi OS & Local Docker Controller)
+		protected.GET("/logs/status", GetLogsStatus)
+		protected.GET("/logs/config", GetLogsConfig)
+		protected.POST("/logs/config", SaveLogsConfig)
+		protected.GET("/logs/sources", GetLogSources)
+		protected.POST("/logs/sources", SaveLogSource)
+		protected.DELETE("/logs/sources/:id", DeleteLogSource)
+		protected.POST("/logs/sources/:id/toggle", ToggleLogSource)
+		protected.POST("/logs/sources/:id/poll", PollLogSourceNow)
+		protected.POST("/logs/sources/test-unifi", TestUniFiLogSource)
+		protected.POST("/logs/ingest/test", IngestTestRouterLog)
+		protected.POST("/logs/purge", PurgeRouterLogs)
+		protected.GET("/logs/search", SearchRouterLogs)
+		protected.GET("/logs/export", ExportRouterLogsCSV)
+
 	}
 
 	// -------------------------------------------------------------
@@ -159,6 +176,15 @@ func AuthMiddleware() gin.HandlerFunc {
 
 		token := strings.TrimPrefix(authHeader, "Bearer ")
 
+		// Fast path: check Redis session cache first
+		if cached, ok := db.GetCachedSession(token); ok {
+			c.Set("userID", cached.UserID)
+			c.Set("role", cached.Role)
+			c.Set("username", cached.Username)
+			c.Next()
+			return
+		}
+
 		var userID int
 		var role, username string
 
@@ -166,12 +192,18 @@ func AuthMiddleware() gin.HandlerFunc {
 		err := db.DB.QueryRow(`
 			SELECT s.user_id, u.role, u.username FROM sessions s
 			JOIN users u ON s.user_id = u.id
-			WHERE s.token = ? AND s.expires_at > datetime('now')`, token).Scan(&userID, &role, &username)
+			WHERE s.token = ? AND s.expires_at > NOW()`, token).Scan(&userID, &role, &username)
 
 		if err != nil {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "Access Denied: Session expired or invalid"})
 			return
 		}
+
+		db.CacheSession(token, db.CachedSession{
+			UserID:   userID,
+			Username: username,
+			Role:     role,
+		}, 2*time.Minute)
 
 		// Inject security context into the request for downstream RBAC checks
 		c.Set("userID", userID)
@@ -215,13 +247,19 @@ func LoginHandler(c *gin.Context) {
 	token := hex.EncodeToString(randBytes)
 
 	// Set session life (e.g., 7 Days session permanence)
-	expiration := time.Now().Add(7 * 24 * time.Hour)
+	expiration := time.Now().UTC().Add(7 * 24 * time.Hour)
 
 	_, err = db.DB.Exec("INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)", token, userID, expiration)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed creating an active session mapping"})
 		return
 	}
+
+	db.CacheSession(token, db.CachedSession{
+		UserID:   userID,
+		Username: req.Username,
+		Role:     role,
+	}, 2*time.Minute)
 
 	c.JSON(http.StatusOK, gin.H{
 		"token":    token,
@@ -240,16 +278,28 @@ func CheckAuthHandler(c *gin.Context) {
 
 	token := strings.TrimPrefix(authHeader, "Bearer ")
 
+	if cached, ok := db.GetCachedSession(token); ok {
+		c.JSON(http.StatusOK, gin.H{"authenticated": true, "username": cached.Username, "role": cached.Role})
+		return
+	}
+
+	var userID int
 	var username, role string
 	err := db.DB.QueryRow(`
-		SELECT u.username, u.role FROM users u
+		SELECT u.id, u.username, u.role FROM users u
 		JOIN sessions s ON u.id = s.user_id
-		WHERE s.token = ? AND s.expires_at > datetime('now')`, token).Scan(&username, &role)
+		WHERE s.token = ? AND s.expires_at > NOW()`, token).Scan(&userID, &username, &role)
 
 	if err != nil {
 		c.JSON(http.StatusUnauthorized, gin.H{"authenticated": false})
 		return
 	}
+
+	db.CacheSession(token, db.CachedSession{
+		UserID:   userID,
+		Username: username,
+		Role:     role,
+	}, 2*time.Minute)
 
 	c.JSON(http.StatusOK, gin.H{"authenticated": true, "username": username, "role": role})
 }
@@ -318,17 +368,37 @@ func CreateUser(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"message": "User created successfully"})
 }
 
+func invalidateUserSessionCache(userID int64) {
+	rows, err := db.DB.Query("SELECT token FROM sessions WHERE user_id = ?", userID)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	var tokens []string
+	for rows.Next() {
+		var t string
+		if rows.Scan(&t) == nil {
+			tokens = append(tokens, t)
+		}
+	}
+	db.InvalidateSessionTokens(tokens)
+}
+
 func UpdateUser(c *gin.Context) {
 	if c.GetString("role") == "guest" {
 		c.JSON(http.StatusForbidden, gin.H{"error": "Guests cannot modify users"})
 		return
 	}
 
-	targetID := c.Param("id")
+	targetID, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid user ID"})
+		return
+	}
 	callerUsername := c.GetString("username")
 
 	// SUDO PROTECTION: If trying to modify ID 1 (admin), the caller must be admin
-	if targetID == "1" && callerUsername != "admin" {
+	if targetID == 1 && callerUsername != "admin" {
 		c.JSON(http.StatusForbidden, gin.H{"error": "Only the Sudo Administrator can modify this account"})
 		return
 	}
@@ -345,13 +415,14 @@ func UpdateUser(c *gin.Context) {
 
 	if req.Password != "" {
 		hashed, _ := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
-		db.DB.Exec("UPDATE users SET password_hash = ? WHERE id = ?", string(hashed), targetID)
+		_, _ = db.DB.Exec("UPDATE users SET password_hash = ? WHERE id = ?", string(hashed), targetID)
 	}
 
 	// Sudo role cannot be downgraded
-	if req.Role != "" && targetID != "1" {
-		db.DB.Exec("UPDATE users SET role = ? WHERE id = ?", req.Role, targetID)
+	if req.Role != "" && targetID != 1 {
+		_, _ = db.DB.Exec("UPDATE users SET role = ? WHERE id = ?", req.Role, targetID)
 	}
+	invalidateUserSessionCache(targetID)
 
 	c.JSON(http.StatusOK, gin.H{"message": "User updated successfully"})
 }
@@ -362,21 +433,26 @@ func DeleteUser(c *gin.Context) {
 		return
 	}
 
-	targetID := c.Param("id")
+	targetID, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid user ID"})
+		return
+	}
 
 	// SUDO PROTECTION: ID 1 can NEVER be deleted
-	if targetID == "1" {
+	if targetID == 1 {
 		c.JSON(http.StatusForbidden, gin.H{"error": "The Sudo Administrator account cannot be deleted"})
 		return
 	}
 
 	// Prevent user from deleting themselves
-	if fmt.Sprintf("%d", c.GetInt("userID")) == targetID {
+	if int64(c.GetInt("userID")) == targetID {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "You cannot delete your own active session"})
 		return
 	}
 
-	db.DB.Exec("DELETE FROM users WHERE id = ?", targetID)
+	invalidateUserSessionCache(targetID)
+	_, _ = db.DB.Exec("DELETE FROM users WHERE id = ?", targetID)
 	c.JSON(http.StatusOK, gin.H{"message": "User deleted successfully"})
 }
 
@@ -527,7 +603,7 @@ func saveHost(c *gin.Context) {
 			deviceTemplate,
 			req.ID)
 		if err != nil {
-			if strings.Contains(err.Error(), "UNIQUE") {
+			if db.IsUniqueViolation(err) {
 				c.JSON(http.StatusConflict, gin.H{"error": "Another host already uses this IP address"})
 				return
 			}
@@ -536,7 +612,7 @@ func saveHost(c *gin.Context) {
 		}
 		hostID = req.ID
 	} else {
-		result, err := db.DB.Exec(`
+		err := db.DB.QueryRow(`
 			INSERT INTO hosts (
 				name, ip, community, enabled,
 				snmp_version, snmp_port,
@@ -544,24 +620,20 @@ func saveHost(c *gin.Context) {
 				snmp_v3_auth_protocol, snmp_v3_auth_password,
 				snmp_v3_priv_protocol, snmp_v3_priv_password,
 				device_template
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			RETURNING id`,
 			req.Name, cfg.IP, cfg.Community, enabledInt,
 			cfg.Version, cfg.Port,
 			cfg.V3SecurityLevel, cfg.V3Username,
 			cfg.V3AuthProtocol, cfg.V3AuthPassword,
 			cfg.V3PrivProtocol, cfg.V3PrivPassword,
-			deviceTemplate)
+			deviceTemplate).Scan(&hostID)
 		if err != nil {
-			if strings.Contains(err.Error(), "UNIQUE") {
+			if db.IsUniqueViolation(err) {
 				c.JSON(http.StatusConflict, gin.H{"error": "A host with this IP address already exists"})
 				return
 			}
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to save new host configuration"})
-			return
-		}
-		hostID, err = result.LastInsertId()
-		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "Host saved, but failed to retrieve internal ID"})
 			return
 		}
 	}
@@ -657,16 +729,20 @@ func DeleteHost(c *gin.Context) {
 		return
 	}
 
-	id := c.Param("id")
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid host ID"})
+		return
+	}
 
-	// 1. Delete the host from the hosts table
-	_, err := db.DB.Exec("DELETE FROM hosts WHERE id = ?", id)
+	// 1. Delete the host from the hosts table (ON DELETE CASCADE removes child rows)
+	_, err = db.DB.Exec("DELETE FROM hosts WHERE id = ?", id)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to delete host"})
 		return
 	}
 
-	// 2. Cleanup: Delete all associated interfaces and health metrics
+	// 2. Cleanup: Delete any associated interfaces and health metrics
 	_, _ = db.DB.Exec("DELETE FROM interfaces WHERE host_id = ?", id)
 	_, _ = db.DB.Exec("DELETE FROM host_health_metrics WHERE host_id = ?", id)
 
@@ -674,12 +750,17 @@ func DeleteHost(c *gin.Context) {
 }
 
 func getInterfaces(c *gin.Context) {
-	hostID := c.Query("host_id")
+	hostIDStr := c.Query("host_id")
 
 	var rows *sql.Rows
 	var err error
 
-	if hostID != "" {
+	if hostIDStr != "" {
+		hostID, parseErr := strconv.ParseInt(hostIDStr, 10, 64)
+		if parseErr != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid host ID"})
+			return
+		}
 		rows, err = db.DB.Query("SELECT id, host_id, index_num, name, monitoring FROM interfaces WHERE host_id = ?", hostID)
 	} else {
 		rows, err = db.DB.Query("SELECT id, host_id, index_num, name, monitoring FROM interfaces")
@@ -717,7 +798,11 @@ func updateInterface(c *gin.Context) {
 		return
 	}
 
-	interfaceID := c.Param("id")
+	interfaceID, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid interface ID"})
+		return
+	}
 
 	var req struct {
 		Monitoring bool `json:"monitoring"`
@@ -733,7 +818,7 @@ func updateInterface(c *gin.Context) {
 		monitoringInt = 1
 	}
 
-	_, err := db.DB.Exec(`
+	_, err = db.DB.Exec(`
 		UPDATE interfaces 
 		SET monitoring = ? 
 		WHERE id = ?`, monitoringInt, interfaceID)
@@ -765,7 +850,11 @@ func parseFlexibleDuration(raw string) (time.Duration, bool) {
 }
 
 func getMetrics(c *gin.Context) {
-	interfaceID := c.Param("id")
+	interfaceID, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid interface ID"})
+		return
+	}
 	durationStr := c.DefaultQuery("duration", "1h")
 	isLivePoll := c.Query("live") == "1"
 
@@ -775,9 +864,7 @@ func getMetrics(c *gin.Context) {
 	// When LIVE mode or a fast refresh interval (< 60s) requests fresh data,
 	// perform a quick rate-limited SNMP poll for this interface before reading.
 	if isLivePoll && !isCustom {
-		if ifaceID, err := strconv.ParseInt(interfaceID, 10, 64); err == nil {
-			_ = poller.PollInterfaceNow(ifaceID)
-		}
+		_ = poller.PollInterfaceNow(interfaceID)
 	}
 
 	if isCustom {
@@ -811,8 +898,6 @@ func getMetrics(c *gin.Context) {
 	}
 
 	timeDiff := endTime.Sub(startTime)
-	startSQL := startTime.Format("2006-01-02 15:04:05")
-	endSQL := endTime.Format("2006-01-02 15:04:05")
 
 	// Zabbix-style adaptive bucketing so multi-day windows remain crisp and fast
 	var bucketSec int
@@ -822,22 +907,22 @@ func getMetrics(c *gin.Context) {
 		bucketSec = 3600 // 1-hour buckets
 		query = `
 			SELECT AVG(download_mbps) AS download_mbps, AVG(upload_mbps) AS upload_mbps,
-			       strftime('%Y-%m-%dT%H:00:00Z', datetime(timestamp)) AS grouped_time
+			       to_char(date_trunc('hour', timestamp AT TIME ZONE 'UTC'), 'YYYY-MM-DD"T"HH24:00:00"Z"') AS grouped_time
 			FROM metrics
 			WHERE interface_id = ?
-			  AND datetime(timestamp) >= datetime(?)
-			  AND datetime(timestamp) <= datetime(?)
+			  AND timestamp >= ?
+			  AND timestamp <= ?
 			GROUP BY grouped_time
 			ORDER BY grouped_time ASC`
 	case timeDiff > 24*time.Hour:
 		bucketSec = 900 // 15-minute buckets
 		query = `
 			SELECT AVG(download_mbps) AS download_mbps, AVG(upload_mbps) AS upload_mbps,
-			       strftime('%Y-%m-%dT%H:', datetime(timestamp)) || printf('%02d', (CAST(strftime('%M', datetime(timestamp)) AS INTEGER) / 15) * 15) || ':00Z' AS grouped_time
+			       to_char(date_trunc('hour', timestamp AT TIME ZONE 'UTC') + (floor(extract(minute FROM timestamp AT TIME ZONE 'UTC') / 15) * interval '15 minutes'), 'YYYY-MM-DD"T"HH24:MI:00"Z"') AS grouped_time
 			FROM metrics
 			WHERE interface_id = ?
-			  AND datetime(timestamp) >= datetime(?)
-			  AND datetime(timestamp) <= datetime(?)
+			  AND timestamp >= ?
+			  AND timestamp <= ?
 			GROUP BY grouped_time
 			ORDER BY grouped_time ASC`
 	default:
@@ -846,12 +931,12 @@ func getMetrics(c *gin.Context) {
 			SELECT download_mbps, upload_mbps, timestamp
 			FROM metrics
 			WHERE interface_id = ?
-			  AND datetime(timestamp) >= datetime(?)
-			  AND datetime(timestamp) <= datetime(?)
-			ORDER BY datetime(timestamp) ASC`
+			  AND timestamp >= ?
+			  AND timestamp <= ?
+			ORDER BY timestamp ASC`
 	}
 
-	dbRows, queryErr := db.DB.Query(query, interfaceID, startSQL, endSQL)
+	dbRows, queryErr := db.DB.Query(query, interfaceID, startTime, endTime)
 	if queryErr != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to query historical metrics"})
 		return
@@ -960,7 +1045,11 @@ func discoverAndSaveInterfaces(hostID int64, cfg snmpclient.Config) error {
 	defer stmt.Close()
 
 	for _, port := range discoveredPorts {
-		if _, err := stmt.Exec(hostID, port.Index, port.Name); err != nil {
+		idxNum, convErr := strconv.Atoi(port.Index)
+		if convErr != nil {
+			continue
+		}
+		if _, err := stmt.Exec(hostID, idxNum, port.Name); err != nil {
 			log.Printf("Failed to save interface index %s: %v", port.Index, err)
 		}
 	}
@@ -969,44 +1058,41 @@ func discoverAndSaveInterfaces(hostID int64, cfg snmpclient.Config) error {
 }
 
 func GetDatabaseStats(c *gin.Context) {
-	var pageCount, pageSize int64
-	err := db.DB.QueryRow("PRAGMA page_count").Scan(&pageCount)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to read database page count"})
+	var sizeInBytes int64
+	if err := db.DB.QueryRow("SELECT pg_database_size(current_database())").Scan(&sizeInBytes); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to read PostgreSQL database size"})
 		return
 	}
-	err = db.DB.QueryRow("PRAGMA page_size").Scan(&pageSize)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to read database page size"})
-		return
-	}
-
-	sizeInBytes := pageCount * pageSize
 	sizeInMB := float64(sizeInBytes) / (1024 * 1024)
 
+	var pgVersion string
+	_ = db.DB.QueryRow("SHOW server_version").Scan(&pgVersion)
+
 	var metricsCount int64
-	err = db.DB.QueryRow("SELECT COUNT(*) FROM metrics").Scan(&metricsCount)
-	if err != nil {
-		metricsCount = 0
-	}
+	_ = db.DB.QueryRow("SELECT COUNT(*) FROM metrics").Scan(&metricsCount)
 
 	var hostsCount int
-	err = db.DB.QueryRow("SELECT COUNT(*) FROM hosts").Scan(&hostsCount)
-	if err != nil {
-		hostsCount = 0
-	}
+	_ = db.DB.QueryRow("SELECT COUNT(*) FROM hosts").Scan(&hostsCount)
 
 	var retentionDays string
-	err = db.DB.QueryRow("SELECT value FROM settings WHERE key = 'data_retention_days'").Scan(&retentionDays)
+	err := db.DB.QueryRow("SELECT value FROM settings WHERE key = 'data_retention_days'").Scan(&retentionDays)
 	if err != nil || retentionDays == "" {
 		retentionDays = "7"
 	}
 
+	redisConnected, redisAddr, redisKeys, redisMemory := db.RedisStats()
+
 	c.JSON(http.StatusOK, gin.H{
+		"db_engine":        "PostgreSQL",
+		"postgres_version": pgVersion,
 		"database_size_mb": fmt.Sprintf("%.2f MB", sizeInMB),
 		"total_metrics":    metricsCount,
 		"total_hosts":      hostsCount,
 		"retention_days":   retentionDays,
+		"redis_connected":  redisConnected,
+		"redis_addr":       redisAddr,
+		"redis_keys":       redisKeys,
+		"redis_memory":     redisMemory,
 	})
 }
 
@@ -1055,7 +1141,8 @@ func PurgeMetrics(c *gin.Context) {
 	if req.RetentionDays <= 0 {
 		_, err = db.DB.Exec("DELETE FROM metrics")
 	} else {
-		_, err = db.DB.Exec("DELETE FROM metrics WHERE timestamp < datetime('now', ?)", fmt.Sprintf("-%d days", req.RetentionDays))
+		cutoff := time.Now().UTC().AddDate(0, 0, -req.RetentionDays)
+		_, err = db.DB.Exec("DELETE FROM metrics WHERE timestamp < ?", cutoff)
 	}
 
 	if err != nil {
@@ -1063,18 +1150,25 @@ func PurgeMetrics(c *gin.Context) {
 		return
 	}
 
-	// Also purge Device Monitor heartbeats and host health metrics with the same policy
+	// Also purge Device Monitor heartbeats, host health metrics, ping performance samples, and speedtests
 	if req.RetentionDays <= 0 {
-		db.DB.Exec("DELETE FROM ping_heartbeats")
-		db.DB.Exec("DELETE FROM host_health_metrics")
+		_, _ = db.DB.Exec("DELETE FROM ping_heartbeats")
+		_, _ = db.DB.Exec("DELETE FROM host_health_metrics")
+		_, _ = db.DB.Exec("DELETE FROM perf_samples")
+		_, _ = db.DB.Exec("DELETE FROM perf_events")
+		_, _ = db.DB.Exec("DELETE FROM speedtest_results")
 	} else {
-		db.DB.Exec("DELETE FROM ping_heartbeats WHERE timestamp < strftime('%Y-%m-%d %H:%M:%S', 'now', ?)", fmt.Sprintf("-%d days", req.RetentionDays))
-		db.DB.Exec("DELETE FROM host_health_metrics WHERE timestamp < datetime('now', ?)", fmt.Sprintf("-%d days", req.RetentionDays))
+		cutoff := time.Now().UTC().AddDate(0, 0, -req.RetentionDays)
+		_, _ = db.DB.Exec("DELETE FROM ping_heartbeats WHERE timestamp < ?", cutoff)
+		_, _ = db.DB.Exec("DELETE FROM host_health_metrics WHERE timestamp < ?", cutoff)
+		_, _ = db.DB.Exec("DELETE FROM perf_samples WHERE timestamp < ?", cutoff)
+		_, _ = db.DB.Exec("DELETE FROM perf_events WHERE timestamp < ?", cutoff)
+		_, _ = db.DB.Exec("DELETE FROM speedtest_results WHERE timestamp < ?", cutoff)
 	}
 
-	_, err = db.DB.Exec("VACUUM")
+	_, err = db.DB.Exec("VACUUM ANALYZE")
 	if err != nil {
-		log.Printf("Warning: VACUUM operation failed: %v", err)
+		log.Printf("Warning: VACUUM ANALYZE operation failed: %v", err)
 	}
 
 	c.JSON(http.StatusOK, gin.H{"message": "Database history cleaned and optimized successfully"})

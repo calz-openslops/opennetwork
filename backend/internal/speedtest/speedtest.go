@@ -470,8 +470,9 @@ func runJob(ctx context.Context, entry *jobEntry, srv Server, isLocal bool, stre
 		return
 	}
 
-	// --- SAVE RESULT TO SQLITE ---
-	nowStr := time.Now().UTC().Format(TimeLayout)
+	// --- SAVE RESULT TO POSTGRESQL ---
+	now := time.Now().UTC()
+	nowStr := now.Format(time.RFC3339)
 	res := &Result{
 		ServerID:        srv.ID,
 		ServerName:      fmt.Sprintf("%s (%s)", srv.Sponsor, srv.Name),
@@ -493,17 +494,16 @@ func runJob(ctx context.Context, entry *jobEntry, srv Server, isLocal bool, stre
 		if isLocal {
 			localInt = 1
 		}
-		execRes, dbErr := db.DB.Exec(`
+		dbErr := db.DB.QueryRow(`
 			INSERT INTO speedtest_results (
 				server_id, server_name, sponsor, city, country, country_code, is_local,
 				ping_ms, jitter_ms, download_mbps, upload_mbps, bytes_downloaded, bytes_uploaded, timestamp
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			RETURNING id`,
 			res.ServerID, res.ServerName, res.Sponsor, res.City, res.Country, res.CountryCode, localInt,
-			res.PingMs, res.JitterMs, res.DownloadMbps, res.UploadMbps, res.BytesDownloaded, res.BytesUploaded, res.Timestamp,
-		)
-		if dbErr == nil {
-			res.ID, _ = execRes.LastInsertId()
-		} else {
+			res.PingMs, res.JitterMs, res.DownloadMbps, res.UploadMbps, res.BytesDownloaded, res.BytesUploaded, now,
+		).Scan(&res.ID)
+		if dbErr != nil {
 			log.Printf("[speedtest] failed saving result: %v", dbErr)
 		}
 	}

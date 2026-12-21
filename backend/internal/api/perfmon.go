@@ -201,8 +201,6 @@ func resolvePerfWindow(c *gin.Context) (time.Time, time.Time, bool, error) {
 
 func queryPerfSeries(targetID int64, startTime, endTime time.Time) ([]perfPoint, int, error) {
 	timeDiff := endTime.Sub(startTime)
-	startSQL := startTime.Format(perfmon.TimeLayout)
-	endSQL := endTime.Format(perfmon.TimeLayout)
 
 	var bucketSec int
 	var query string
@@ -210,7 +208,7 @@ func queryPerfSeries(targetID int64, startTime, endTime time.Time) ([]perfPoint,
 	case timeDiff > 7*24*time.Hour:
 		bucketSec = 3600
 		query = `
-			SELECT strftime('%Y-%m-%dT%H:00:00Z', timestamp) AS bucket,
+			SELECT to_char(date_trunc('hour', timestamp AT TIME ZONE 'UTC'), 'YYYY-MM-DD"T"HH24:00:00"Z"') AS bucket,
 			       MIN(min_ms), AVG(avg_ms), MAX(max_ms), AVG(jitter_ms), AVG(packet_loss)
 			FROM perf_samples
 			WHERE target_id = ? AND timestamp >= ? AND timestamp <= ?
@@ -218,7 +216,7 @@ func queryPerfSeries(targetID int64, startTime, endTime time.Time) ([]perfPoint,
 	case timeDiff > 24*time.Hour:
 		bucketSec = 900
 		query = `
-			SELECT strftime('%Y-%m-%dT%H:', timestamp) || printf('%02d:00Z', (CAST(strftime('%M', timestamp) AS INTEGER) / 15) * 15) AS bucket,
+			SELECT to_char(date_trunc('hour', timestamp AT TIME ZONE 'UTC') + (floor(extract(minute FROM timestamp AT TIME ZONE 'UTC') / 15) * interval '15 minutes'), 'YYYY-MM-DD"T"HH24:MI:00"Z"') AS bucket,
 			       MIN(min_ms), AVG(avg_ms), MAX(max_ms), AVG(jitter_ms), AVG(packet_loss)
 			FROM perf_samples
 			WHERE target_id = ? AND timestamp >= ? AND timestamp <= ?
@@ -226,7 +224,7 @@ func queryPerfSeries(targetID int64, startTime, endTime time.Time) ([]perfPoint,
 	case timeDiff > 6*time.Hour:
 		bucketSec = 300
 		query = `
-			SELECT strftime('%Y-%m-%dT%H:', timestamp) || printf('%02d:00Z', (CAST(strftime('%M', timestamp) AS INTEGER) / 5) * 5) AS bucket,
+			SELECT to_char(date_trunc('hour', timestamp AT TIME ZONE 'UTC') + (floor(extract(minute FROM timestamp AT TIME ZONE 'UTC') / 5) * interval '5 minutes'), 'YYYY-MM-DD"T"HH24:MI:00"Z"') AS bucket,
 			       MIN(min_ms), AVG(avg_ms), MAX(max_ms), AVG(jitter_ms), AVG(packet_loss)
 			FROM perf_samples
 			WHERE target_id = ? AND timestamp >= ? AND timestamp <= ?
@@ -240,7 +238,7 @@ func queryPerfSeries(targetID int64, startTime, endTime time.Time) ([]perfPoint,
 			ORDER BY timestamp ASC`
 	}
 
-	rows, err := db.DB.Query(query, targetID, startSQL, endSQL)
+	rows, err := db.DB.Query(query, targetID, startTime, endTime)
 	if err != nil {
 		return nil, bucketSec, err
 	}
@@ -249,13 +247,12 @@ func queryPerfSeries(targetID int64, startTime, endTime time.Time) ([]perfPoint,
 	points := []perfPoint{}
 	for rows.Next() {
 		var p perfPoint
+		var rawTS interface{}
 		var minN, avgN, maxN, jitN, lossN sql.NullFloat64
-		if err := rows.Scan(&p.Timestamp, &minN, &avgN, &maxN, &jitN, &lossN); err != nil {
+		if err := rows.Scan(&rawTS, &minN, &avgN, &maxN, &jitN, &lossN); err != nil {
 			continue
 		}
-		if bucketSec == 0 {
-			p.Timestamp = toISO(p.Timestamp)
-		}
+		p.Timestamp = toISO(rawTS)
 		if minN.Valid {
 			p.MinMs = floatPtrVal(minN.Float64)
 		}
@@ -277,16 +274,13 @@ func queryPerfSeries(targetID int64, startTime, endTime time.Time) ([]perfPoint,
 }
 
 func computeWindowSummary(targetID int64, startTime, endTime time.Time) perfWindowSummary {
-	startSQL := startTime.Format(perfmon.TimeLayout)
-	endSQL := endTime.Format(perfmon.TimeLayout)
-
 	var summary perfWindowSummary
 	var minN, avgN, maxN, jitN, lossN sql.NullFloat64
 	_ = db.DB.QueryRow(`
 		SELECT COUNT(*), MIN(min_ms), AVG(avg_ms), MAX(max_ms), AVG(jitter_ms), AVG(packet_loss)
 		FROM perf_samples
 		WHERE target_id = ? AND timestamp >= ? AND timestamp <= ?`,
-		targetID, startSQL, endSQL,
+		targetID, startTime, endTime,
 	).Scan(&summary.SamplesCount, &minN, &avgN, &maxN, &jitN, &lossN)
 
 	if minN.Valid {
@@ -309,7 +303,7 @@ func computeWindowSummary(targetID int64, startTime, endTime time.Time) perfWind
 	rows, err := db.DB.Query(`
 		SELECT avg_ms FROM perf_samples
 		WHERE target_id = ? AND timestamp >= ? AND timestamp <= ? AND avg_ms IS NOT NULL`,
-		targetID, startSQL, endSQL)
+		targetID, startTime, endTime)
 	if err == nil {
 		var vals []float64
 		for rows.Next() {
@@ -349,7 +343,7 @@ func GetPerfTargets(c *gin.Context) {
 		       notify, alert_on_down, latency_threshold_ms, loss_threshold_pct, jitter_threshold_ms, consecutive_breaches,
 		       enabled
 		FROM perf_targets
-		ORDER BY name COLLATE NOCASE ASC`)
+		ORDER BY LOWER(name) ASC`)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to load performance targets"})
 		return
@@ -381,12 +375,13 @@ func GetPerfTargets(c *gin.Context) {
 		t.Status = "unknown"
 		var minN, avgN, maxN, jitN, lossN sql.NullFloat64
 		var statusCode, successInt int
-		var msg, ts string
+		var msg string
+		var rawTS interface{}
 		err := db.DB.QueryRow(`
 			SELECT min_ms, avg_ms, max_ms, jitter_ms, packet_loss, status_code, success, COALESCE(message, ''), timestamp
 			FROM perf_samples WHERE target_id = ?
 			ORDER BY timestamp DESC, id DESC LIMIT 1`, t.ID).Scan(
-			&minN, &avgN, &maxN, &jitN, &lossN, &statusCode, &successInt, &msg, &ts,
+			&minN, &avgN, &maxN, &jitN, &lossN, &statusCode, &successInt, &msg, &rawTS,
 		)
 		if err == nil {
 			if minN.Valid {
@@ -406,7 +401,7 @@ func GetPerfTargets(c *gin.Context) {
 			}
 			t.LastStatusCode = statusCode
 			t.LastMessage = msg
-			t.LastCheck = toISO(ts)
+			t.LastCheck = toISO(rawTS)
 
 			if successInt == 0 {
 				t.Status = "down"
@@ -526,21 +521,21 @@ func SavePerfTarget(c *gin.Context) {
 			return
 		}
 	} else {
-		res, err := db.DB.Exec(`
+		err := db.DB.QueryRow(`
 			INSERT INTO perf_targets (
 				name, target, probe_type, color, interval_sec, packet_count, timeout_sec,
 				notify, alert_on_down, latency_threshold_ms, loss_threshold_pct, jitter_threshold_ms, consecutive_breaches,
 				enabled
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			RETURNING id`,
 			req.Name, req.Target, req.ProbeType, req.Color,
 			req.IntervalSec, req.PacketCount, req.TimeoutSec,
 			boolInt(req.Notify), boolInt(req.AlertOnDown), req.LatencyThresholdMs, req.LossThresholdPct, req.JitterThresholdMs, req.ConsecutiveBreaches,
-			boolInt(req.Enabled))
+			boolInt(req.Enabled)).Scan(&id)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create target"})
 			return
 		}
-		id, _ = res.LastInsertId()
 	}
 
 	perfmon.Trigger(id)
@@ -707,7 +702,8 @@ func loadPerfEvents(targetID int64, limit int) []perfEventResponse {
 	for rows.Next() {
 		var e perfEventResponse
 		var avgN, jitN sql.NullFloat64
-		if err := rows.Scan(&e.ID, &e.TargetID, &e.TargetName, &e.TargetHost, &e.Severity, &avgN, &jitN, &e.PacketLoss, &e.Message, &e.Timestamp); err != nil {
+		var rawTS interface{}
+		if err := rows.Scan(&e.ID, &e.TargetID, &e.TargetName, &e.TargetHost, &e.Severity, &avgN, &jitN, &e.PacketLoss, &e.Message, &rawTS); err != nil {
 			continue
 		}
 		if avgN.Valid {
@@ -716,7 +712,7 @@ func loadPerfEvents(targetID int64, limit int) []perfEventResponse {
 		if jitN.Valid {
 			e.JitterMs = floatPtrVal(jitN.Float64)
 		}
-		e.Timestamp = toISO(e.Timestamp)
+		e.Timestamp = toISO(rawTS)
 		events = append(events, e)
 	}
 	return events
@@ -747,7 +743,7 @@ func ComparePerfTargets(c *gin.Context) {
 	rows, err := db.DB.Query(`
 		SELECT id, name, target, probe_type, COALESCE(color, '#38bdf8'), enabled
 		FROM perf_targets
-		ORDER BY name COLLATE NOCASE ASC`)
+		ORDER BY LOWER(name) ASC`)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to load targets"})
 		return

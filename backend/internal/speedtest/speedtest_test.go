@@ -5,7 +5,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -13,11 +12,11 @@ import (
 )
 
 func TestSpeedTestFullRunAgainstMockOoklaServer(t *testing.T) {
-	db.InitDB(filepath.Join(t.TempDir(), "speedtest.db"))
+	if err := db.InitTestDB(); err != nil {
+		t.Fatalf("InitTestDB failed: %v", err)
+	}
 	t.Cleanup(func() {
-		if db.DB != nil {
-			_ = db.DB.Close()
-		}
+		db.Close()
 	})
 
 	payload := bytes.Repeat([]byte("A"), 256*1024)
@@ -72,7 +71,7 @@ func TestSpeedTestFullRunAgainstMockOoklaServer(t *testing.T) {
 		t.Fatalf("expected positive speeds, got dl=%.2f ul=%.2f", final.DownloadMbps, final.UploadMbps)
 	}
 	if final.Result == nil || final.Result.ID == 0 {
-		t.Fatalf("expected persisted result in SQLite, got %+v", final.Result)
+		t.Fatalf("expected persisted result in PostgreSQL, got %+v", final.Result)
 	}
 	if len(final.Curve) == 0 {
 		t.Fatalf("expected non-empty live throughput curve")

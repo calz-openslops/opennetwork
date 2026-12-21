@@ -7,6 +7,8 @@ import PingPerformance from '../views/perf/PingPerformance.vue'
 import PingPerformanceSettings from '../views/perf/PingPerformanceSettings.vue'
 import SpeedTest from '../views/speedtest/SpeedTest.vue'
 import SpeedTestSettings from '../views/speedtest/SpeedTestSettings.vue'
+import RouterLogs from '../views/logs/RouterLogs.vue'
+import RouterLogsSettings from '../views/logs/RouterLogsSettings.vue'
 
 // Each route belongs to a "tool". The sidebar switches tools,
 // the header tabs switch between a tool's Overview and Settings.
@@ -70,6 +72,20 @@ const router = createRouter({
       name: 'speedtest-settings',
       component: SpeedTestSettings,
       meta: { tool: 'speedtest', section: 'settings' }
+    },
+
+    // Tool 5: Router Log Record (MikroTik, FortiGate, UniFi OS & Local Docker Controller)
+    {
+      path: '/logs',
+      name: 'logs',
+      component: RouterLogs,
+      meta: { tool: 'logs', section: 'overview' }
+    },
+    {
+      path: '/logs/settings',
+      name: 'logs-settings',
+      component: RouterLogsSettings,
+      meta: { tool: 'logs', section: 'settings' }
     },
 
     // Shared: notifications, database, users

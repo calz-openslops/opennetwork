@@ -227,14 +227,12 @@ func tick() {
 // restoreState loads the last known status from the DB so restarts don't re-notify.
 func restoreState(m monitor, st *monitorState) {
 	var status int
-	var ts string
+	var ts time.Time
 	err := db.DB.QueryRow(`SELECT status, timestamp FROM ping_events WHERE monitor_id = ? ORDER BY timestamp DESC, id DESC LIMIT 1`, m.ID).Scan(&status, &ts)
 	if err == nil {
 		st.lastImportant = status
 		st.lastStatus = status
-		if t, perr := time.Parse(TimeLayout, ts); perr == nil {
-			st.lastChange = t
-		}
+		st.lastChange = ts.UTC()
 	} else if err != sql.ErrNoRows {
 		log.Printf("[pingmon] restore state failed for %s: %v", m.Name, err)
 	}
@@ -298,7 +296,7 @@ func processCheckResult(m monitor, st *monitorState, latency float64, message st
 	}
 
 	if _, dbErr := db.DB.Exec(`INSERT INTO ping_heartbeats (monitor_id, status, latency_ms, message, timestamp) VALUES (?, ?, ?, ?, ?)`,
-		m.ID, status, latencyVal, message, now.Format(TimeLayout)); dbErr != nil {
+		m.ID, status, latencyVal, message, now.UTC()); dbErr != nil {
 		log.Printf("[pingmon] failed to save heartbeat for %s: %v", m.Name, dbErr)
 	}
 	st.lastStatus = status
@@ -314,7 +312,7 @@ func processCheckResult(m monitor, st *monitorState, latency float64, message st
 	st.lastChange = now
 
 	_, _ = db.DB.Exec(`INSERT INTO ping_events (monitor_id, status, message, timestamp) VALUES (?, ?, ?, ?)`,
-		m.ID, status, message, now.Format(TimeLayout))
+		m.ID, status, message, now.UTC())
 
 	// First-ever check: only alert if the device is already down
 	if previous == statusUnknown && status == StatusUp {

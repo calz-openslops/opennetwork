@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"testing"
 
 	"opennetwork/internal/db"
@@ -16,11 +15,11 @@ import (
 func setupGroupTestRouter(t *testing.T) *gin.Engine {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
-	db.InitDB(filepath.Join(t.TempDir(), "test.db"))
+	if err := db.InitTestDB(); err != nil {
+		t.Fatalf("InitTestDB failed: %v", err)
+	}
 	t.Cleanup(func() {
-		if db.DB != nil {
-			_ = db.DB.Close()
-		}
+		db.Close()
 	})
 
 	r := gin.New()

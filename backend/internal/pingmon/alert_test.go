@@ -3,7 +3,6 @@ package pingmon
 import (
 	"database/sql"
 	"errors"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -14,7 +13,9 @@ import (
 
 func setupAlertTestDB(t *testing.T) *[]string {
 	t.Helper()
-	db.InitDB(filepath.Join(t.TempDir(), "pingmon_alert.db"))
+	if err := db.InitTestDB(); err != nil {
+		t.Fatalf("InitTestDB failed: %v", err)
+	}
 	var alerts []string
 	notify.SetTestHook(func(msg string) {
 		alerts = append(alerts, msg)
@@ -25,9 +26,7 @@ func setupAlertTestDB(t *testing.T) *[]string {
 		states = map[int64]*monitorState{}
 		groupOutages = map[int64]*groupOutageState{}
 		mu.Unlock()
-		if db.DB != nil {
-			_ = db.DB.Close()
-		}
+		db.Close()
 	})
 	return &alerts
 }

@@ -3,12 +3,10 @@ package api
 import (
 	"encoding/json"
 	"net/http"
-	"path/filepath"
 	"testing"
 	"time"
 
 	"opennetwork/internal/db"
-	"opennetwork/internal/perfmon"
 
 	"github.com/gin-gonic/gin"
 )
@@ -16,11 +14,11 @@ import (
 func setupPerfTestRouter(t *testing.T) *gin.Engine {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
-	db.InitDB(filepath.Join(t.TempDir(), "perf_test.db"))
+	if err := db.InitTestDB(); err != nil {
+		t.Fatalf("InitTestDB failed: %v", err)
+	}
 	t.Cleanup(func() {
-		if db.DB != nil {
-			_ = db.DB.Close()
-		}
+		db.Close()
 	})
 
 	r := gin.New()
@@ -73,7 +71,7 @@ func TestPerfTargetsAndMetricsAnalytics(t *testing.T) {
 	// 2. Seed historical samples over the last 7 days (fast earlier, slower recently)
 	now := time.Now().UTC()
 	for i := 10; i >= 1; i-- {
-		ts := now.Add(-time.Duration(i) * time.Hour).Format(perfmon.TimeLayout)
+		ts := now.Add(-time.Duration(i) * time.Hour)
 		avg := 15.0
 		if i <= 3 {
 			avg = 45.0

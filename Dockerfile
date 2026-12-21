@@ -2,44 +2,37 @@
 FROM node:20-alpine AS frontend-builder
 WORKDIR /frontend
 
-# Grab the package.json from inside your frontend folder
 COPY frontend/package*.json ./
 RUN npm install
 
-# Copy the rest of the frontend source code
 COPY frontend/ ./
 RUN npm run build
 
-# --- STAGE 2: Build the Go Backend ---
-FROM golang:1.25-alpine AS backend-builder
-RUN apk add --no-cache gcc musl-dev sqlite-dev
+# --- STAGE 2: Build the Go Backend (Pure Go, no CGo/SQLite) ---
+FROM golang:1.26-alpine AS backend-builder
 WORKDIR /backend
 
-# Copy the entire backend directory (contains go.mod, cmd/, internal/, etc.)
-COPY backend/ ./
-
-# Download dependencies from the backend root folder
+COPY backend/go.mod backend/go.sum ./
 RUN go mod download
 
-# Build the binary by pointing directly to main.go inside cmd/opennetwork
-RUN go build -o /app/opennetwork-app ./cmd/opennetwork/main.go
+COPY backend/ ./
+RUN CGO_ENABLED=0 go build -o /app/opennetwork-app ./cmd/opennetwork/main.go
 
 # --- STAGE 3: Final Lightweight Production Runner ---
 FROM alpine:latest
 LABEL org.opencontainers.image.source="https://github.com/calz-openslops/opennetwork"
-LABEL org.opencontainers.image.description="opennetwork — Self-hosted Network Bandwidth & Device Monitoring Suite"
+LABEL org.opencontainers.image.description="opennetwork — Self-hosted Network Bandwidth, Device & Log Monitoring Suite"
 LABEL org.opencontainers.image.licenses="MIT"
-# iputils provides the ping binary used by the Device Monitor (Tool 2)
-RUN apk add --no-cache libc6-compat sqlite iputils
+# iputils provides the ping binary used by Device Monitor (Tool 2) & Ping Performance (Tool 3)
+# ca-certificates is needed for HTTPS speedtests, webhooks & probes
+RUN apk add --no-cache ca-certificates iputils tzdata
 WORKDIR /app
 
-# Copy the compiled binary from Stage 2
 COPY --from=backend-builder /app/opennetwork-app .
-# Copy the compiled static frontend files from Stage 1
 COPY --from=frontend-builder /frontend/dist ./dist
 
-# Create the data folder for our SQLite database
-RUN mkdir -p data
 EXPOSE 8014
+EXPOSE 5514/udp
+EXPOSE 5514/tcp
 
 CMD ["./opennetwork-app"]

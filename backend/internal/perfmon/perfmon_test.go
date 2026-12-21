@@ -3,7 +3,6 @@ package perfmon
 import (
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -142,14 +141,14 @@ func TestEvaluateAlertThresholds(t *testing.T) {
 }
 
 func TestPerfAlertAndRecoveryLifecycle(t *testing.T) {
-	db.InitDB(filepath.Join(t.TempDir(), "perf_alert_lifecycle.db"))
+	if err := db.InitTestDB(); err != nil {
+		t.Fatalf("InitTestDB failed: %v", err)
+	}
 	var alerts []string
 	notify.SetTestHook(func(msg string) { alerts = append(alerts, msg) })
 	t.Cleanup(func() {
 		notify.SetTestHook(nil)
-		if db.DB != nil {
-			_ = db.DB.Close()
-		}
+		db.Close()
 	})
 
 	_, _ = db.DB.Exec(`INSERT INTO perf_targets (id, name, target) VALUES (1, 'Google DNS', '8.8.8.8')`)

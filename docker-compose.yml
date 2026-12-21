@@ -1,13 +1,56 @@
 services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: opennetwork-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-opennetwork}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-opennetwork}
+      POSTGRES_DB: ${POSTGRES_DB:-opennetwork}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-opennetwork} -d ${POSTGRES_DB:-opennetwork}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    container_name: opennetwork-redis
+    command: ["redis-server", "--save", "60", "1", "--loglevel", "warning"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
   opennetwork-monitor:
     build: .
     container_name: opennetwork-monitor
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
     ports:
       - "8014:8014"
+      - "5514:5514/udp"
+      - "5514:5514/tcp"
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgres://opennetwork:opennetwork@postgres:5432/opennetwork?sslmode=disable}
+      REDIS_ADDR: ${REDIS_ADDR:-redis:6379}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      OPENNETWORK_PORT: "8014"
+      SYSLOG_PORT: "5514"
     volumes:
-      # This binds a local directory named 'data' on your real machine
-      # to the container's safe directory, making your DB immortal!
-      - ./data:/app/data
       # Read-only Docker socket mount for Tool 2 local Docker Container monitoring
       - /var/run/docker.sock:/var/run/docker.sock:ro
     restart: unless-stopped
+
+volumes:
+  postgres_data:
+  redis_data:

@@ -1,489 +1,593 @@
 package db
 
 import (
+	"context"
 	"database/sql"
+	"errors"
+	"fmt"
 	"log"
+	"os"
+	"strconv"
+	"strings"
+	"time"
 
-	_ "github.com/mattn/go-sqlite3"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
-var DB *sql.DB
+const (
+	DefaultDatabaseURL     = "postgres://opennetwork:opennetwork@localhost:5432/opennetwork?sslmode=disable"
+	DefaultTestDatabaseURL = "postgres://opennetwork:opennetwork@localhost:5432/opennetwork_test?sslmode=disable"
+)
 
-// InitDB initializes the SQLite database and creates tables
-func InitDB(filepath string) {
-	var err error
-	// busy_timeout lets concurrent writers (SNMP poller + ping monitor) wait instead of failing with "database is locked"
-	DB, err = sql.Open("sqlite3", filepath+"?_busy_timeout=5000")
+// Conn wraps *sql.DB (backed by pgx/v5/stdlib) and transparently rebinds `?`
+// positional placeholders to PostgreSQL `$1, $2, ...` placeholders.
+type Conn struct {
+	sqlDB *sql.DB
+}
+
+// Tx wraps *sql.Tx with the same `?` -> `$N` placeholder rebinding.
+type Tx struct {
+	tx *sql.Tx
+}
+
+var (
+	DB   *Conn
+	Pool *pgxpool.Pool
+)
+
+// Rebind converts `?` placeholders (outside single-quoted string literals) to `$1, $2, ...`.
+func Rebind(query string) string {
+	if !strings.ContainsRune(query, '?') {
+		return query
+	}
+	var b strings.Builder
+	b.Grow(len(query) + 16)
+	inSingleQuote := false
+	argIdx := 1
+	for i := 0; i < len(query); i++ {
+		ch := query[i]
+		if ch == '\'' {
+			b.WriteByte(ch)
+			if inSingleQuote {
+				// Handle escaped single quote ''
+				if i+1 < len(query) && query[i+1] == '\'' {
+					i++
+					b.WriteByte('\'')
+				} else {
+					inSingleQuote = false
+				}
+			} else {
+				inSingleQuote = true
+			}
+			continue
+		}
+		if ch == '?' && !inSingleQuote {
+			b.WriteByte('$')
+			b.WriteString(strconv.Itoa(argIdx))
+			argIdx++
+			continue
+		}
+		b.WriteByte(ch)
+	}
+	return b.String()
+}
+
+func (c *Conn) Exec(query string, args ...any) (sql.Result, error) {
+	return c.sqlDB.Exec(Rebind(query), args...)
+}
+
+func (c *Conn) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	return c.sqlDB.ExecContext(ctx, Rebind(query), args...)
+}
+
+func (c *Conn) Query(query string, args ...any) (*sql.Rows, error) {
+	return c.sqlDB.Query(Rebind(query), args...)
+}
+
+func (c *Conn) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	return c.sqlDB.QueryContext(ctx, Rebind(query), args...)
+}
+
+func (c *Conn) QueryRow(query string, args ...any) *sql.Row {
+	return c.sqlDB.QueryRow(Rebind(query), args...)
+}
+
+func (c *Conn) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	return c.sqlDB.QueryRowContext(ctx, Rebind(query), args...)
+}
+
+func (c *Conn) Begin() (*Tx, error) {
+	tx, err := c.sqlDB.Begin()
 	if err != nil {
-		log.Fatalf("Failed to connect to database: %v", err)
+		return nil, err
+	}
+	return &Tx{tx: tx}, nil
+}
+
+func (c *Conn) Ping() error {
+	return c.sqlDB.Ping()
+}
+
+func (c *Conn) Close() error {
+	return c.sqlDB.Close()
+}
+
+func (c *Conn) Raw() *sql.DB {
+	return c.sqlDB
+}
+
+func (t *Tx) Exec(query string, args ...any) (sql.Result, error) {
+	return t.tx.Exec(Rebind(query), args...)
+}
+
+func (t *Tx) Query(query string, args ...any) (*sql.Rows, error) {
+	return t.tx.Query(Rebind(query), args...)
+}
+
+func (t *Tx) QueryRow(query string, args ...any) *sql.Row {
+	return t.tx.QueryRow(Rebind(query), args...)
+}
+
+func (t *Tx) Prepare(query string) (*sql.Stmt, error) {
+	return t.tx.Prepare(Rebind(query))
+}
+
+func (t *Tx) Commit() error {
+	return t.tx.Commit()
+}
+
+func (t *Tx) Rollback() error {
+	return t.tx.Rollback()
+}
+
+// IsUniqueViolation reports whether err is a PostgreSQL unique constraint violation (SQLSTATE 23505).
+func IsUniqueViolation(err error) bool {
+	if err == nil {
+		return false
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		return true
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "23505") ||
+		strings.Contains(msg, "duplicate key") ||
+		strings.Contains(msg, "UNIQUE")
+}
+
+// InitFromEnv connects to PostgreSQL (DATABASE_URL) and Redis (REDIS_ADDR),
+// runs schema initialization, and prepares connection pools.
+func InitFromEnv() {
+	dsn := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	if dsn == "" {
+		dsn = DefaultDatabaseURL
+	}
+	InitPostgres(dsn)
+	InitRedisFromEnv()
+}
+
+// InitPostgres connects to PostgreSQL with startup retries and ensures all tables exist.
+func InitPostgres(dsn string) {
+	sqlDB, err := sql.Open("pgx", dsn)
+	if err != nil {
+		log.Fatalf("Failed to initialize PostgreSQL driver: %v", err)
+	}
+	sqlDB.SetMaxOpenConns(25)
+	sqlDB.SetMaxIdleConns(10)
+	sqlDB.SetConnMaxLifetime(30 * time.Minute)
+	sqlDB.SetConnMaxIdleTime(5 * time.Minute)
+
+	var pingErr error
+	for attempt := 1; attempt <= 15; attempt++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		pingErr = sqlDB.PingContext(ctx)
+		cancel()
+		if pingErr == nil {
+			break
+		}
+		log.Printf("[DB] Waiting for PostgreSQL (attempt %d/15): %v", attempt, pingErr)
+		time.Sleep(2 * time.Second)
+	}
+	if pingErr != nil {
+		log.Fatalf("Failed to connect to PostgreSQL: %v", pingErr)
 	}
 
-	// Enable foreign keys in SQLite
-	_, err = DB.Exec("PRAGMA foreign_keys = ON;")
+	poolCfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
-		log.Fatalf("Failed to enable foreign keys: %v", err)
+		log.Fatalf("Failed to parse PostgreSQL pool config: %v", err)
 	}
+	poolCfg.MaxConns = 25
+	poolCfg.MinConns = 2
+	poolCfg.MaxConnLifetime = 30 * time.Minute
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
+	cancel()
+	if err != nil {
+		log.Fatalf("Failed to create pgxpool: %v", err)
+	}
+
+	DB = &Conn{sqlDB: sqlDB}
+	Pool = pool
+
+	var pgVersion string
+	_ = DB.QueryRow("SHOW server_version").Scan(&pgVersion)
+	log.Printf("[DB] Connected to PostgreSQL %s", pgVersion)
 
 	createTables()
 }
 
+// InitTestDB resets the public schema in the test PostgreSQL database and creates all tables.
+// Used exclusively by automated tests.
+func InitTestDB() error {
+	dsn := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
+	if dsn == "" {
+		dsn = DefaultTestDatabaseURL
+	}
+	sqlDB, err := sql.Open("pgx", dsn)
+	if err != nil {
+		return fmt.Errorf("open test postgres: %w", err)
+	}
+	sqlDB.SetMaxOpenConns(10)
+	sqlDB.SetMaxIdleConns(5)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := sqlDB.PingContext(ctx); err != nil {
+		_ = sqlDB.Close()
+		return fmt.Errorf("ping test postgres (%s): %w", dsn, err)
+	}
+
+	if _, err := sqlDB.Exec("DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;"); err != nil {
+		_ = sqlDB.Close()
+		return fmt.Errorf("reset test schema: %w", err)
+	}
+
+	DB = &Conn{sqlDB: sqlDB}
+	Pool = nil
+	Redis = nil
+	createTables()
+	return nil
+}
+
+// Close shuts down PostgreSQL and Redis connections cleanly.
+func Close() {
+	if Pool != nil {
+		Pool.Close()
+		Pool = nil
+	}
+	if DB != nil {
+		_ = DB.Close()
+		DB = nil
+	}
+	CloseRedis()
+}
+
 func createTables() {
-	// 1. Hosts Table
-	hostsTable := `
-	CREATE TABLE IF NOT EXISTS hosts (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		name TEXT NOT NULL,
-		ip TEXT NOT NULL UNIQUE,
-		community TEXT NOT NULL DEFAULT '',
-		enabled INTEGER DEFAULT 1,
-		snmp_version TEXT NOT NULL DEFAULT 'v2c',
-		snmp_port INTEGER NOT NULL DEFAULT 161,
-		snmp_v3_security_level TEXT NOT NULL DEFAULT 'noAuthNoPriv',
-		snmp_v3_username TEXT NOT NULL DEFAULT '',
-		snmp_v3_auth_protocol TEXT NOT NULL DEFAULT 'SHA',
-		snmp_v3_auth_password TEXT NOT NULL DEFAULT '',
-		snmp_v3_priv_protocol TEXT NOT NULL DEFAULT 'AES',
-		snmp_v3_priv_password TEXT NOT NULL DEFAULT '',
-		device_template TEXT NOT NULL DEFAULT 'auto'
-	);`
-
-	// 2. Interfaces Table
-	interfacesTable := `
-	CREATE TABLE IF NOT EXISTS interfaces (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		host_id INTEGER,
-		index_num INTEGER NOT NULL,
-		name TEXT NOT NULL,
-		monitoring INTEGER DEFAULT 0,
-		FOREIGN KEY(host_id) REFERENCES hosts(id) ON DELETE CASCADE,
-		UNIQUE(host_id, index_num)
-	);`
-
-	// 3. Metrics Table
-	metricsTable := `
-	CREATE TABLE IF NOT EXISTS metrics (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		interface_id INTEGER,
-		download_mbps REAL NOT NULL,
-		upload_mbps REAL NOT NULL,
-		timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
-		FOREIGN KEY(interface_id) REFERENCES interfaces(id) ON DELETE CASCADE
-	);`
-
-	// 4. Settings Table (For Telegram & Uptime Kuma style configs)
-	settingsTable := `
-	CREATE TABLE IF NOT EXISTS settings (
-		key TEXT PRIMARY KEY,
-		value TEXT
-	);`
-
-	// 5. Alert Rules Table (NEW: Connects hosts to their specific traffic rules)
-	alertRulesTable := `
-	CREATE TABLE IF NOT EXISTS alert_rules (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		host_id INTEGER NOT NULL,
-		port TEXT NOT NULL,
-		direction TEXT NOT NULL, 
-		alert_threshold_mbps INTEGER NOT NULL,
-		alert_duration_mins INTEGER NOT NULL,
-		alert_template TEXT,
-		recovery_threshold_mbps INTEGER NOT NULL,
-		recovery_duration_mins INTEGER NOT NULL,
-		recovery_template TEXT,
-		enabled INTEGER DEFAULT 1,
-		FOREIGN KEY(host_id) REFERENCES hosts(id) ON DELETE CASCADE
-	);`
-
-	// 6. User Dashboards Table (NEW: Stores per-user widget layouts)
-	userDashboardsTable := `
-	CREATE TABLE IF NOT EXISTS user_dashboards (
-		user_id INTEGER PRIMARY KEY,
-		config_json TEXT,
-		FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
-	);`
-
-	// 7. Device Monitor (Tool 2): groups, ping & docker monitors, heartbeats and status-change events
-	pingGroupsTable := `
-	CREATE TABLE IF NOT EXISTS ping_groups (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		name TEXT NOT NULL UNIQUE,
-		description TEXT NOT NULL DEFAULT '',
-		color TEXT NOT NULL DEFAULT '#10b981',
-		alert_mode TEXT NOT NULL DEFAULT 'individual',
-		in_outage INTEGER NOT NULL DEFAULT 0,
-		outage_since TEXT NOT NULL DEFAULT '',
-		sort_order INTEGER NOT NULL DEFAULT 0,
-		created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now'))
-	);`
-
-	pingMonitorsTable := `
-	CREATE TABLE IF NOT EXISTS ping_monitors (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		name TEXT NOT NULL,
-		host TEXT NOT NULL,
-		monitor_type TEXT NOT NULL DEFAULT 'ping',
-		docker_host TEXT NOT NULL DEFAULT '',
-		docker_container TEXT NOT NULL DEFAULT '',
-		group_id INTEGER DEFAULT NULL,
-		interval_sec INTEGER NOT NULL DEFAULT 60,
-		retries INTEGER NOT NULL DEFAULT 1,
-		timeout_sec INTEGER NOT NULL DEFAULT 2,
-		notify INTEGER NOT NULL DEFAULT 1,
-		enabled INTEGER NOT NULL DEFAULT 1,
-		created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now')),
-		FOREIGN KEY(group_id) REFERENCES ping_groups(id) ON DELETE SET NULL
-	);`
-
-	pingHeartbeatsTable := `
-	CREATE TABLE IF NOT EXISTS ping_heartbeats (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		monitor_id INTEGER NOT NULL,
-		status INTEGER NOT NULL,
-		latency_ms REAL,
-		message TEXT,
-		timestamp TEXT NOT NULL,
-		FOREIGN KEY(monitor_id) REFERENCES ping_monitors(id) ON DELETE CASCADE
-	);
-	CREATE INDEX IF NOT EXISTS idx_ping_heartbeats_monitor_time ON ping_heartbeats(monitor_id, timestamp);`
-
-	pingEventsTable := `
-	CREATE TABLE IF NOT EXISTS ping_events (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		monitor_id INTEGER NOT NULL,
-		status INTEGER NOT NULL,
-		message TEXT,
-		timestamp TEXT NOT NULL,
-		FOREIGN KEY(monitor_id) REFERENCES ping_monitors(id) ON DELETE CASCADE
-	);
-	CREATE INDEX IF NOT EXISTS idx_ping_events_monitor_time ON ping_events(monitor_id, timestamp);`
-
-	// 8. Host Health Metrics Table (Tool 1 Phase 2: CPU, RAM, Temp, Used Ports, Uptime)
-	hostHealthTable := `
-	CREATE TABLE IF NOT EXISTS host_health_metrics (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		host_id INTEGER NOT NULL,
-		detected_template TEXT NOT NULL DEFAULT '',
-		cpu_percent REAL,
-		ram_percent REAL,
-		ram_used_mb REAL,
-		ram_total_mb REAL,
-		temp_celsius REAL,
-		ports_up INTEGER,
-		ports_total INTEGER,
-		uptime_seconds INTEGER,
-		model TEXT NOT NULL DEFAULT '',
-		timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
-		FOREIGN KEY(host_id) REFERENCES hosts(id) ON DELETE CASCADE
-	);
-	CREATE INDEX IF NOT EXISTS idx_host_health_host_time ON host_health_metrics(host_id, timestamp);`
-
-	// 9. Ping Performance Monitor (Tool 3): DNS/URL/server latency & packet loss analytics
-	perfTargetsTable := `
-	CREATE TABLE IF NOT EXISTS perf_targets (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		name TEXT NOT NULL,
-		target TEXT NOT NULL,
-		probe_type TEXT NOT NULL DEFAULT 'icmp',
-		color TEXT NOT NULL DEFAULT '#38bdf8',
-		interval_sec INTEGER NOT NULL DEFAULT 60,
-		packet_count INTEGER NOT NULL DEFAULT 4,
-		timeout_sec INTEGER NOT NULL DEFAULT 2,
-		notify INTEGER NOT NULL DEFAULT 1,
-		alert_on_down INTEGER NOT NULL DEFAULT 1,
-		latency_threshold_ms REAL NOT NULL DEFAULT 0,
-		loss_threshold_pct REAL NOT NULL DEFAULT 0,
-		jitter_threshold_ms REAL NOT NULL DEFAULT 0,
-		consecutive_breaches INTEGER NOT NULL DEFAULT 2,
-		enabled INTEGER NOT NULL DEFAULT 1,
-		created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now'))
-	);`
-
-	perfSamplesTable := `
-	CREATE TABLE IF NOT EXISTS perf_samples (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		target_id INTEGER NOT NULL,
-		min_ms REAL,
-		avg_ms REAL,
-		max_ms REAL,
-		jitter_ms REAL,
-		packet_loss REAL NOT NULL DEFAULT 0,
-		status_code INTEGER NOT NULL DEFAULT 0,
-		success INTEGER NOT NULL DEFAULT 1,
-		message TEXT NOT NULL DEFAULT '',
-		timestamp TEXT NOT NULL,
-		FOREIGN KEY(target_id) REFERENCES perf_targets(id) ON DELETE CASCADE
-	);
-	CREATE INDEX IF NOT EXISTS idx_perf_samples_target_time ON perf_samples(target_id, timestamp);`
-
-	perfEventsTable := `
-	CREATE TABLE IF NOT EXISTS perf_events (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		target_id INTEGER NOT NULL,
-		severity TEXT NOT NULL,
-		avg_ms REAL,
-		jitter_ms REAL,
-		packet_loss REAL NOT NULL DEFAULT 0,
-		message TEXT NOT NULL DEFAULT '',
-		timestamp TEXT NOT NULL,
-		FOREIGN KEY(target_id) REFERENCES perf_targets(id) ON DELETE CASCADE
-	);
-	CREATE INDEX IF NOT EXISTS idx_perf_events_target_time ON perf_events(target_id, timestamp);`
-
-	// 10. Speed Test (Tool 4): Local & Global bandwidth test history
-	speedtestResultsTable := `
-	CREATE TABLE IF NOT EXISTS speedtest_results (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		server_id TEXT NOT NULL DEFAULT '',
-		server_name TEXT NOT NULL DEFAULT '',
-		sponsor TEXT NOT NULL DEFAULT '',
-		city TEXT NOT NULL DEFAULT '',
-		country TEXT NOT NULL DEFAULT '',
-		country_code TEXT NOT NULL DEFAULT '',
-		is_local INTEGER NOT NULL DEFAULT 0,
-		ping_ms REAL NOT NULL DEFAULT 0,
-		jitter_ms REAL NOT NULL DEFAULT 0,
-		download_mbps REAL NOT NULL DEFAULT 0,
-		upload_mbps REAL NOT NULL DEFAULT 0,
-		bytes_downloaded INTEGER NOT NULL DEFAULT 0,
-		bytes_uploaded INTEGER NOT NULL DEFAULT 0,
-		timestamp TEXT NOT NULL
-	);
-	CREATE INDEX IF NOT EXISTS idx_speedtest_results_time ON speedtest_results(timestamp);`
-
-	for _, tbl := range []struct {
+	stmts := []struct {
 		name string
-		stmt string
+		sql  string
 	}{
-		{"ping_groups", pingGroupsTable},
-		{"ping_monitors", pingMonitorsTable},
-		{"ping_heartbeats", pingHeartbeatsTable},
-		{"ping_events", pingEventsTable},
-		{"host_health_metrics", hostHealthTable},
-		{"perf_targets", perfTargetsTable},
-		{"perf_samples", perfSamplesTable},
-		{"perf_events", perfEventsTable},
-		{"speedtest_results", speedtestResultsTable},
-	} {
-		if _, err := DB.Exec(tbl.stmt); err != nil {
+		{"users", `
+			CREATE TABLE IF NOT EXISTS users (
+				id BIGSERIAL PRIMARY KEY,
+				username TEXT UNIQUE NOT NULL,
+				password_hash TEXT NOT NULL,
+				role TEXT NOT NULL
+			);`},
+		{"sessions", `
+			CREATE TABLE IF NOT EXISTS sessions (
+				token TEXT PRIMARY KEY,
+				user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+				expires_at TIMESTAMPTZ NOT NULL
+			);
+			CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
+			CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);`},
+		{"hosts", `
+			CREATE TABLE IF NOT EXISTS hosts (
+				id BIGSERIAL PRIMARY KEY,
+				name TEXT NOT NULL,
+				ip TEXT NOT NULL UNIQUE,
+				community TEXT NOT NULL DEFAULT '',
+				enabled INTEGER NOT NULL DEFAULT 1,
+				snmp_version TEXT NOT NULL DEFAULT 'v2c',
+				snmp_port INTEGER NOT NULL DEFAULT 161,
+				snmp_v3_security_level TEXT NOT NULL DEFAULT 'noAuthNoPriv',
+				snmp_v3_username TEXT NOT NULL DEFAULT '',
+				snmp_v3_auth_protocol TEXT NOT NULL DEFAULT 'SHA',
+				snmp_v3_auth_password TEXT NOT NULL DEFAULT '',
+				snmp_v3_priv_protocol TEXT NOT NULL DEFAULT 'AES',
+				snmp_v3_priv_password TEXT NOT NULL DEFAULT '',
+				device_template TEXT NOT NULL DEFAULT 'auto'
+			);`},
+		{"interfaces", `
+			CREATE TABLE IF NOT EXISTS interfaces (
+				id BIGSERIAL PRIMARY KEY,
+				host_id BIGINT REFERENCES hosts(id) ON DELETE CASCADE,
+				index_num INTEGER NOT NULL,
+				name TEXT NOT NULL,
+				monitoring INTEGER NOT NULL DEFAULT 0,
+				UNIQUE(host_id, index_num)
+			);
+			CREATE INDEX IF NOT EXISTS idx_interfaces_host_id ON interfaces(host_id);`},
+		{"metrics", `
+			CREATE TABLE IF NOT EXISTS metrics (
+				id BIGSERIAL PRIMARY KEY,
+				interface_id BIGINT REFERENCES interfaces(id) ON DELETE CASCADE,
+				download_mbps DOUBLE PRECISION NOT NULL,
+				upload_mbps DOUBLE PRECISION NOT NULL,
+				timestamp TIMESTAMPTZ NOT NULL DEFAULT NOW()
+			);
+			CREATE INDEX IF NOT EXISTS idx_metrics_interface_time ON metrics(interface_id, timestamp);`},
+		{"settings", `
+			CREATE TABLE IF NOT EXISTS settings (
+				key TEXT PRIMARY KEY,
+				value TEXT
+			);`},
+		{"alert_rules", `
+			CREATE TABLE IF NOT EXISTS alert_rules (
+				id BIGSERIAL PRIMARY KEY,
+				host_id BIGINT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+				port TEXT NOT NULL,
+				direction TEXT NOT NULL,
+				alert_threshold_mbps DOUBLE PRECISION NOT NULL,
+				alert_duration_mins INTEGER NOT NULL,
+				alert_template TEXT,
+				recovery_threshold_mbps DOUBLE PRECISION NOT NULL,
+				recovery_duration_mins INTEGER NOT NULL,
+				recovery_template TEXT,
+				enabled INTEGER NOT NULL DEFAULT 1
+			);`},
+		{"user_dashboards", `
+			CREATE TABLE IF NOT EXISTS user_dashboards (
+				user_id BIGINT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+				config_json TEXT
+			);`},
+		{"ping_groups", `
+			CREATE TABLE IF NOT EXISTS ping_groups (
+				id BIGSERIAL PRIMARY KEY,
+				name TEXT NOT NULL UNIQUE,
+				description TEXT NOT NULL DEFAULT '',
+				color TEXT NOT NULL DEFAULT '#10b981',
+				alert_mode TEXT NOT NULL DEFAULT 'individual',
+				in_outage INTEGER NOT NULL DEFAULT 0,
+				outage_since TEXT NOT NULL DEFAULT '',
+				sort_order INTEGER NOT NULL DEFAULT 0,
+				created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+			);`},
+		{"ping_monitors", `
+			CREATE TABLE IF NOT EXISTS ping_monitors (
+				id BIGSERIAL PRIMARY KEY,
+				name TEXT NOT NULL,
+				host TEXT NOT NULL,
+				monitor_type TEXT NOT NULL DEFAULT 'ping',
+				docker_host TEXT NOT NULL DEFAULT '',
+				docker_container TEXT NOT NULL DEFAULT '',
+				group_id BIGINT DEFAULT NULL REFERENCES ping_groups(id) ON DELETE SET NULL,
+				interval_sec INTEGER NOT NULL DEFAULT 60,
+				retries INTEGER NOT NULL DEFAULT 1,
+				timeout_sec INTEGER NOT NULL DEFAULT 2,
+				notify INTEGER NOT NULL DEFAULT 1,
+				enabled INTEGER NOT NULL DEFAULT 1,
+				created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+			);
+			CREATE INDEX IF NOT EXISTS idx_ping_monitors_group_id ON ping_monitors(group_id);`},
+		{"ping_heartbeats", `
+			CREATE TABLE IF NOT EXISTS ping_heartbeats (
+				id BIGSERIAL PRIMARY KEY,
+				monitor_id BIGINT NOT NULL REFERENCES ping_monitors(id) ON DELETE CASCADE,
+				status INTEGER NOT NULL,
+				latency_ms DOUBLE PRECISION,
+				message TEXT,
+				timestamp TIMESTAMPTZ NOT NULL DEFAULT NOW()
+			);
+			CREATE INDEX IF NOT EXISTS idx_ping_heartbeats_monitor_time ON ping_heartbeats(monitor_id, timestamp);`},
+		{"ping_events", `
+			CREATE TABLE IF NOT EXISTS ping_events (
+				id BIGSERIAL PRIMARY KEY,
+				monitor_id BIGINT NOT NULL REFERENCES ping_monitors(id) ON DELETE CASCADE,
+				status INTEGER NOT NULL,
+				message TEXT,
+				timestamp TIMESTAMPTZ NOT NULL DEFAULT NOW()
+			);
+			CREATE INDEX IF NOT EXISTS idx_ping_events_monitor_time ON ping_events(monitor_id, timestamp);`},
+		{"host_health_metrics", `
+			CREATE TABLE IF NOT EXISTS host_health_metrics (
+				id BIGSERIAL PRIMARY KEY,
+				host_id BIGINT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+				detected_template TEXT NOT NULL DEFAULT '',
+				cpu_percent DOUBLE PRECISION,
+				ram_percent DOUBLE PRECISION,
+				ram_used_mb DOUBLE PRECISION,
+				ram_total_mb DOUBLE PRECISION,
+				temp_celsius DOUBLE PRECISION,
+				ports_up INTEGER,
+				ports_total INTEGER,
+				uptime_seconds BIGINT,
+				model TEXT NOT NULL DEFAULT '',
+				timestamp TIMESTAMPTZ NOT NULL DEFAULT NOW()
+			);
+			CREATE INDEX IF NOT EXISTS idx_host_health_host_time ON host_health_metrics(host_id, timestamp);`},
+		{"perf_targets", `
+			CREATE TABLE IF NOT EXISTS perf_targets (
+				id BIGSERIAL PRIMARY KEY,
+				name TEXT NOT NULL,
+				target TEXT NOT NULL,
+				probe_type TEXT NOT NULL DEFAULT 'icmp',
+				color TEXT NOT NULL DEFAULT '#38bdf8',
+				interval_sec INTEGER NOT NULL DEFAULT 60,
+				packet_count INTEGER NOT NULL DEFAULT 4,
+				timeout_sec INTEGER NOT NULL DEFAULT 2,
+				notify INTEGER NOT NULL DEFAULT 1,
+				alert_on_down INTEGER NOT NULL DEFAULT 1,
+				latency_threshold_ms DOUBLE PRECISION NOT NULL DEFAULT 0,
+				loss_threshold_pct DOUBLE PRECISION NOT NULL DEFAULT 0,
+				jitter_threshold_ms DOUBLE PRECISION NOT NULL DEFAULT 0,
+				consecutive_breaches INTEGER NOT NULL DEFAULT 2,
+				enabled INTEGER NOT NULL DEFAULT 1,
+				created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+			);`},
+		{"perf_samples", `
+			CREATE TABLE IF NOT EXISTS perf_samples (
+				id BIGSERIAL PRIMARY KEY,
+				target_id BIGINT NOT NULL REFERENCES perf_targets(id) ON DELETE CASCADE,
+				min_ms DOUBLE PRECISION,
+				avg_ms DOUBLE PRECISION,
+				max_ms DOUBLE PRECISION,
+				jitter_ms DOUBLE PRECISION,
+				packet_loss DOUBLE PRECISION NOT NULL DEFAULT 0,
+				status_code INTEGER NOT NULL DEFAULT 0,
+				success INTEGER NOT NULL DEFAULT 1,
+				message TEXT NOT NULL DEFAULT '',
+				timestamp TIMESTAMPTZ NOT NULL DEFAULT NOW()
+			);
+			CREATE INDEX IF NOT EXISTS idx_perf_samples_target_time ON perf_samples(target_id, timestamp);`},
+		{"perf_events", `
+			CREATE TABLE IF NOT EXISTS perf_events (
+				id BIGSERIAL PRIMARY KEY,
+				target_id BIGINT NOT NULL REFERENCES perf_targets(id) ON DELETE CASCADE,
+				severity TEXT NOT NULL,
+				avg_ms DOUBLE PRECISION,
+				jitter_ms DOUBLE PRECISION,
+				packet_loss DOUBLE PRECISION NOT NULL DEFAULT 0,
+				message TEXT NOT NULL DEFAULT '',
+				timestamp TIMESTAMPTZ NOT NULL DEFAULT NOW()
+			);
+			CREATE INDEX IF NOT EXISTS idx_perf_events_target_time ON perf_events(target_id, timestamp);`},
+		{"speedtest_results", `
+			CREATE TABLE IF NOT EXISTS speedtest_results (
+				id BIGSERIAL PRIMARY KEY,
+				server_id TEXT NOT NULL DEFAULT '',
+				server_name TEXT NOT NULL DEFAULT '',
+				sponsor TEXT NOT NULL DEFAULT '',
+				city TEXT NOT NULL DEFAULT '',
+				country TEXT NOT NULL DEFAULT '',
+				country_code TEXT NOT NULL DEFAULT '',
+				is_local INTEGER NOT NULL DEFAULT 0,
+				ping_ms DOUBLE PRECISION NOT NULL DEFAULT 0,
+				jitter_ms DOUBLE PRECISION NOT NULL DEFAULT 0,
+				download_mbps DOUBLE PRECISION NOT NULL DEFAULT 0,
+				upload_mbps DOUBLE PRECISION NOT NULL DEFAULT 0,
+				bytes_downloaded BIGINT NOT NULL DEFAULT 0,
+				bytes_uploaded BIGINT NOT NULL DEFAULT 0,
+				timestamp TIMESTAMPTZ NOT NULL DEFAULT NOW()
+			);
+			CREATE INDEX IF NOT EXISTS idx_speedtest_results_time ON speedtest_results(timestamp);`},
+		{"log_sources", `
+			CREATE TABLE IF NOT EXISTS log_sources (
+				id BIGSERIAL PRIMARY KEY,
+				name TEXT NOT NULL,
+				vendor TEXT NOT NULL DEFAULT 'mikrotik',
+				ingest_mode TEXT NOT NULL DEFAULT 'syslog',
+				source_ip TEXT NOT NULL DEFAULT '',
+				api_url TEXT NOT NULL DEFAULT '',
+				api_site TEXT NOT NULL DEFAULT 'default',
+				api_username TEXT NOT NULL DEFAULT '',
+				api_password TEXT NOT NULL DEFAULT '',
+				api_key TEXT NOT NULL DEFAULT '',
+				tls_skip_verify INTEGER NOT NULL DEFAULT 1,
+				poll_interval_sec INTEGER NOT NULL DEFAULT 60,
+				enabled INTEGER NOT NULL DEFAULT 1,
+				last_log_at TIMESTAMPTZ,
+				last_poll_status TEXT NOT NULL DEFAULT '',
+				last_poll_error TEXT NOT NULL DEFAULT '',
+				logs_ingested BIGINT NOT NULL DEFAULT 0,
+				created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+			);
+			CREATE INDEX IF NOT EXISTS idx_log_sources_ip ON log_sources(source_ip);`},
+		{"router_logs", `
+			CREATE TABLE IF NOT EXISTS router_logs (
+				id BIGSERIAL PRIMARY KEY,
+				source_id BIGINT REFERENCES log_sources(id) ON DELETE SET NULL,
+				source_name TEXT NOT NULL DEFAULT '',
+				source_ip TEXT NOT NULL DEFAULT '',
+				vendor TEXT NOT NULL DEFAULT 'generic',
+				protocol_ingest TEXT NOT NULL DEFAULT 'syslog_udp',
+				timestamp TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+				severity TEXT NOT NULL DEFAULT 'info',
+				category TEXT NOT NULL DEFAULT 'system',
+				action TEXT NOT NULL DEFAULT '',
+				src_ip TEXT NOT NULL DEFAULT '',
+				src_port INTEGER NOT NULL DEFAULT 0,
+				dst_ip TEXT NOT NULL DEFAULT '',
+				dst_port INTEGER NOT NULL DEFAULT 0,
+				net_proto TEXT NOT NULL DEFAULT '',
+				mac_address TEXT NOT NULL DEFAULT '',
+				username TEXT NOT NULL DEFAULT '',
+				hostname TEXT NOT NULL DEFAULT '',
+				app_name TEXT NOT NULL DEFAULT '',
+				message TEXT NOT NULL DEFAULT '',
+				raw_message TEXT NOT NULL DEFAULT '',
+				extra_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+				external_id TEXT DEFAULT NULL
+			);
+			CREATE INDEX IF NOT EXISTS idx_router_logs_ts ON router_logs(timestamp DESC);
+			CREATE INDEX IF NOT EXISTS idx_router_logs_source_ts ON router_logs(source_id, timestamp DESC);
+			CREATE INDEX IF NOT EXISTS idx_router_logs_src_ip_ts ON router_logs(src_ip, timestamp DESC);
+			CREATE INDEX IF NOT EXISTS idx_router_logs_dst_ip_ts ON router_logs(dst_ip, timestamp DESC);
+			CREATE INDEX IF NOT EXISTS idx_router_logs_mac_ts ON router_logs(mac_address, timestamp DESC);
+			CREATE INDEX IF NOT EXISTS idx_router_logs_severity_ts ON router_logs(severity, timestamp DESC);
+			CREATE INDEX IF NOT EXISTS idx_router_logs_vendor_ts ON router_logs(vendor, timestamp DESC);
+			CREATE UNIQUE INDEX IF NOT EXISTS idx_router_logs_external_id ON router_logs(source_id, external_id) WHERE external_id IS NOT NULL;
+			CREATE INDEX IF NOT EXISTS idx_router_logs_fts ON router_logs USING GIN (
+				to_tsvector('simple',
+					coalesce(message, '') || ' ' ||
+					coalesce(hostname, '') || ' ' ||
+					coalesce(username, '') || ' ' ||
+					coalesce(app_name, '') || ' ' ||
+					coalesce(src_ip, '') || ' ' ||
+					coalesce(dst_ip, '') || ' ' ||
+					coalesce(mac_address, '')
+				)
+			);`},
+	}
+
+	for _, tbl := range stmts {
+		if _, err := DB.Exec(tbl.sql); err != nil {
 			log.Fatalf("Error creating %s table: %v", tbl.name, err)
 		}
 	}
 
-	// Execute tables creation
-	_, err := DB.Exec(hostsTable)
-	if err != nil {
-		log.Fatalf("Error creating hosts table: %v", err)
-	}
-
-	_, err = DB.Exec(interfacesTable)
-	if err != nil {
-		log.Fatalf("Error creating interfaces table: %v", err)
-	}
-
-	_, err = DB.Exec(metricsTable)
-	if err != nil {
-		log.Fatalf("Error creating metrics table: %v", err)
-	}
-
-	_, err = DB.Exec(settingsTable)
-	if err != nil {
-		log.Fatalf("Error creating settings table: %v", err)
-	}
-
-	// Run our new alert rules table execution block
-	_, err = DB.Exec(alertRulesTable)
-	if err != nil {
-		log.Fatalf("Error creating alert_rules table: %v", err)
-	}
-
-	// Execute table creation
-	_, err = DB.Exec(userDashboardsTable)
-	if err != nil {
-		log.Fatalf("Error creating user_dashboards table: %v", err)
-	}
-
-	migrateHostsSNMPColumns()
-	migratePingGroupsColumns()
-	migratePingMonitorsColumns()
-	migratePerfTargetsColumns()
-
-	log.Println("Database initialized successfully with all tables.")
+	ensureAdditiveMigrations()
+	log.Println("[DB] PostgreSQL schema initialized successfully with all tables.")
 }
 
-// migratePingGroupsColumns adds persisted outage state columns to existing ping_groups tables.
-func migratePingGroupsColumns() {
-	existing := map[string]bool{}
-	rows, err := DB.Query(`PRAGMA table_info(ping_groups)`)
-	if err != nil {
-		log.Printf("[DB Migration] Failed inspecting ping_groups columns: %v", err)
-		return
+func ensureAdditiveMigrations() {
+	alterStmts := []string{
+		`ALTER TABLE hosts ADD COLUMN IF NOT EXISTS snmp_version TEXT NOT NULL DEFAULT 'v2c'`,
+		`ALTER TABLE hosts ADD COLUMN IF NOT EXISTS snmp_port INTEGER NOT NULL DEFAULT 161`,
+		`ALTER TABLE hosts ADD COLUMN IF NOT EXISTS snmp_v3_security_level TEXT NOT NULL DEFAULT 'noAuthNoPriv'`,
+		`ALTER TABLE hosts ADD COLUMN IF NOT EXISTS snmp_v3_username TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE hosts ADD COLUMN IF NOT EXISTS snmp_v3_auth_protocol TEXT NOT NULL DEFAULT 'SHA'`,
+		`ALTER TABLE hosts ADD COLUMN IF NOT EXISTS snmp_v3_auth_password TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE hosts ADD COLUMN IF NOT EXISTS snmp_v3_priv_protocol TEXT NOT NULL DEFAULT 'AES'`,
+		`ALTER TABLE hosts ADD COLUMN IF NOT EXISTS snmp_v3_priv_password TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE hosts ADD COLUMN IF NOT EXISTS device_template TEXT NOT NULL DEFAULT 'auto'`,
+		`ALTER TABLE ping_groups ADD COLUMN IF NOT EXISTS in_outage INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE ping_groups ADD COLUMN IF NOT EXISTS outage_since TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE ping_monitors ADD COLUMN IF NOT EXISTS monitor_type TEXT NOT NULL DEFAULT 'ping'`,
+		`ALTER TABLE ping_monitors ADD COLUMN IF NOT EXISTS docker_host TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE ping_monitors ADD COLUMN IF NOT EXISTS docker_container TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE ping_monitors ADD COLUMN IF NOT EXISTS group_id BIGINT DEFAULT NULL`,
+		`ALTER TABLE perf_targets ADD COLUMN IF NOT EXISTS notify INTEGER NOT NULL DEFAULT 1`,
+		`ALTER TABLE perf_targets ADD COLUMN IF NOT EXISTS alert_on_down INTEGER NOT NULL DEFAULT 1`,
+		`ALTER TABLE perf_targets ADD COLUMN IF NOT EXISTS latency_threshold_ms DOUBLE PRECISION NOT NULL DEFAULT 0`,
+		`ALTER TABLE perf_targets ADD COLUMN IF NOT EXISTS loss_threshold_pct DOUBLE PRECISION NOT NULL DEFAULT 0`,
+		`ALTER TABLE perf_targets ADD COLUMN IF NOT EXISTS jitter_threshold_ms DOUBLE PRECISION NOT NULL DEFAULT 0`,
+		`ALTER TABLE perf_targets ADD COLUMN IF NOT EXISTS consecutive_breaches INTEGER NOT NULL DEFAULT 2`,
 	}
-	for rows.Next() {
-		var cid int
-		var name, ctype string
-		var notnull int
-		var dflt interface{}
-		var pk int
-		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err == nil {
-			existing[name] = true
+	for _, stmt := range alterStmts {
+		if _, err := DB.Exec(stmt); err != nil {
+			log.Printf("[DB Migration] Warning executing %q: %v", stmt, err)
 		}
-	}
-	rows.Close()
-
-	migrations := []struct {
-		col  string
-		stmt string
-	}{
-		{"in_outage", `ALTER TABLE ping_groups ADD COLUMN in_outage INTEGER NOT NULL DEFAULT 0`},
-		{"outage_since", `ALTER TABLE ping_groups ADD COLUMN outage_since TEXT NOT NULL DEFAULT ''`},
-	}
-
-	for _, m := range migrations {
-		if existing[m.col] {
-			continue
-		}
-		if _, err := DB.Exec(m.stmt); err != nil {
-			log.Fatalf("Failed migrating ping_groups.%s: %v", m.col, err)
-		}
-		log.Printf("[DB Migration] Added column ping_groups.%s", m.col)
-	}
-}
-
-// migratePerfTargetsColumns adds performance alerting columns to existing perf_targets tables.
-func migratePerfTargetsColumns() {
-	existing := map[string]bool{}
-	rows, err := DB.Query(`PRAGMA table_info(perf_targets)`)
-	if err != nil {
-		log.Printf("[DB Migration] Failed inspecting perf_targets columns: %v", err)
-		return
-	}
-	for rows.Next() {
-		var cid int
-		var name, ctype string
-		var notnull int
-		var dflt interface{}
-		var pk int
-		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err == nil {
-			existing[name] = true
-		}
-	}
-	rows.Close()
-
-	migrations := []struct {
-		col  string
-		stmt string
-	}{
-		{"notify", `ALTER TABLE perf_targets ADD COLUMN notify INTEGER NOT NULL DEFAULT 1`},
-		{"alert_on_down", `ALTER TABLE perf_targets ADD COLUMN alert_on_down INTEGER NOT NULL DEFAULT 1`},
-		{"latency_threshold_ms", `ALTER TABLE perf_targets ADD COLUMN latency_threshold_ms REAL NOT NULL DEFAULT 0`},
-		{"loss_threshold_pct", `ALTER TABLE perf_targets ADD COLUMN loss_threshold_pct REAL NOT NULL DEFAULT 0`},
-		{"jitter_threshold_ms", `ALTER TABLE perf_targets ADD COLUMN jitter_threshold_ms REAL NOT NULL DEFAULT 0`},
-		{"consecutive_breaches", `ALTER TABLE perf_targets ADD COLUMN consecutive_breaches INTEGER NOT NULL DEFAULT 2`},
-	}
-
-	for _, m := range migrations {
-		if existing[m.col] {
-			continue
-		}
-		if _, err := DB.Exec(m.stmt); err != nil {
-			log.Fatalf("Failed migrating perf_targets.%s: %v", m.col, err)
-		}
-		log.Printf("[DB Migration] Added column perf_targets.%s", m.col)
-	}
-}
-
-// migratePingMonitorsColumns adds Docker container monitoring columns to existing ping_monitors tables.
-func migratePingMonitorsColumns() {
-	existing := map[string]bool{}
-	rows, err := DB.Query(`PRAGMA table_info(ping_monitors)`)
-	if err != nil {
-		log.Printf("[DB Migration] Failed inspecting ping_monitors columns: %v", err)
-		return
-	}
-	for rows.Next() {
-		var cid int
-		var name, ctype string
-		var notnull int
-		var dflt interface{}
-		var pk int
-		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err == nil {
-			existing[name] = true
-		}
-	}
-	rows.Close()
-
-	migrations := []struct {
-		col  string
-		stmt string
-	}{
-		{"monitor_type", `ALTER TABLE ping_monitors ADD COLUMN monitor_type TEXT NOT NULL DEFAULT 'ping'`},
-		{"docker_host", `ALTER TABLE ping_monitors ADD COLUMN docker_host TEXT NOT NULL DEFAULT ''`},
-		{"docker_container", `ALTER TABLE ping_monitors ADD COLUMN docker_container TEXT NOT NULL DEFAULT ''`},
-		{"group_id", `ALTER TABLE ping_monitors ADD COLUMN group_id INTEGER DEFAULT NULL`},
-	}
-
-	for _, m := range migrations {
-		if existing[m.col] {
-			continue
-		}
-		if _, err := DB.Exec(m.stmt); err != nil {
-			log.Fatalf("Failed migrating ping_monitors.%s: %v", m.col, err)
-		}
-		log.Printf("[DB Migration] Added column ping_monitors.%s", m.col)
-	}
-}
-
-// migrateHostsSNMPColumns adds SNMP v2c/v3 columns to existing databases and
-// upgrades any legacy "v3:<username>" community entries automatically.
-func migrateHostsSNMPColumns() {
-	existing := map[string]bool{}
-	rows, err := DB.Query(`PRAGMA table_info(hosts)`)
-	if err != nil {
-		log.Printf("[DB Migration] Failed inspecting hosts columns: %v", err)
-		return
-	}
-	for rows.Next() {
-		var cid int
-		var name, ctype string
-		var notnull int
-		var dflt interface{}
-		var pk int
-		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err == nil {
-			existing[name] = true
-		}
-	}
-	rows.Close()
-
-	migrations := []struct {
-		col  string
-		stmt string
-	}{
-		{"snmp_version", `ALTER TABLE hosts ADD COLUMN snmp_version TEXT NOT NULL DEFAULT 'v2c'`},
-		{"snmp_port", `ALTER TABLE hosts ADD COLUMN snmp_port INTEGER NOT NULL DEFAULT 161`},
-		{"snmp_v3_security_level", `ALTER TABLE hosts ADD COLUMN snmp_v3_security_level TEXT NOT NULL DEFAULT 'noAuthNoPriv'`},
-		{"snmp_v3_username", `ALTER TABLE hosts ADD COLUMN snmp_v3_username TEXT NOT NULL DEFAULT ''`},
-		{"snmp_v3_auth_protocol", `ALTER TABLE hosts ADD COLUMN snmp_v3_auth_protocol TEXT NOT NULL DEFAULT 'SHA'`},
-		{"snmp_v3_auth_password", `ALTER TABLE hosts ADD COLUMN snmp_v3_auth_password TEXT NOT NULL DEFAULT ''`},
-		{"snmp_v3_priv_protocol", `ALTER TABLE hosts ADD COLUMN snmp_v3_priv_protocol TEXT NOT NULL DEFAULT 'AES'`},
-		{"snmp_v3_priv_password", `ALTER TABLE hosts ADD COLUMN snmp_v3_priv_password TEXT NOT NULL DEFAULT ''`},
-		{"device_template", `ALTER TABLE hosts ADD COLUMN device_template TEXT NOT NULL DEFAULT 'auto'`},
-	}
-
-	for _, m := range migrations {
-		if existing[m.col] {
-			continue
-		}
-		if _, err := DB.Exec(m.stmt); err != nil {
-			log.Fatalf("Failed migrating hosts.%s: %v", m.col, err)
-		}
-		log.Printf("[DB Migration] Added column hosts.%s", m.col)
 	}
 
 	// Upgrade legacy "v3:<username>" hosts into structured SNMP v3 fields
 	res, err := DB.Exec(`
 		UPDATE hosts
 		SET snmp_version = 'v3',
-		    snmp_v3_username = substr(community, 4),
+		    snmp_v3_username = substring(community FROM 4),
 		    snmp_v3_security_level = 'noAuthNoPriv',
 		    community = ''
 		WHERE snmp_version = 'v2c' AND community LIKE 'v3:%'

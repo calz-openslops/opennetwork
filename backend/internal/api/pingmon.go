@@ -50,16 +50,13 @@ type pingMonitorResponse struct {
 	Beats           []pingBeat `json:"beats"`
 }
 
-// toISO converts our stored UTC "YYYY-MM-DD HH:MM:SS" into RFC3339 for the browser.
-func toISO(ts string) string {
-	if t, err := time.Parse(pingmon.TimeLayout, ts); err == nil {
-		return t.UTC().Format(time.RFC3339)
-	}
-	return ts
+// toISO converts a database timestamp (time.Time or text) into RFC3339 UTC for the browser.
+func toISO(raw interface{}) string {
+	return formatRawTimestamp(raw)
 }
 
-func sinceUTC(d time.Duration) string {
-	return time.Now().UTC().Add(-d).Format(pingmon.TimeLayout)
+func sinceUTC(d time.Duration) time.Time {
+	return time.Now().UTC().Add(-d)
 }
 
 func statusLabel(status int) string {
@@ -95,14 +92,15 @@ func recentBeats(id int64, limit int) []pingBeat {
 	for rows.Next() {
 		var b pingBeat
 		var lat sql.NullFloat64
-		if err := rows.Scan(&b.Status, &lat, &b.Message, &b.Timestamp); err != nil {
+		var rawTS interface{}
+		if err := rows.Scan(&b.Status, &lat, &b.Message, &rawTS); err != nil {
 			continue
 		}
 		if lat.Valid {
 			v := lat.Float64
 			b.LatencyMs = &v
 		}
-		b.Timestamp = toISO(b.Timestamp)
+		b.Timestamp = toISO(rawTS)
 		beats = append(beats, b)
 	}
 	// Oldest first, like a timeline
@@ -124,7 +122,7 @@ func loadPingMonitors(whereID int64) ([]pingMonitorResponse, error) {
 		query += ` WHERE pm.id = ?`
 		args = append(args, whereID)
 	}
-	query += ` ORDER BY pm.name COLLATE NOCASE`
+	query += ` ORDER BY LOWER(pm.name)`
 
 	rows, err := db.DB.Query(query, args...)
 	if err != nil {
@@ -225,9 +223,10 @@ func GetPingMonitor(c *gin.Context) {
 		for rows.Next() {
 			var s int
 			var e event
-			if rows.Scan(&s, &e.Message, &e.Timestamp) == nil {
+			var rawTS interface{}
+			if rows.Scan(&s, &e.Message, &rawTS) == nil {
 				e.Status = statusLabel(s)
-				e.Timestamp = toISO(e.Timestamp)
+				e.Timestamp = toISO(rawTS)
 				events = append(events, e)
 			}
 		}
@@ -239,7 +238,11 @@ func GetPingMonitor(c *gin.Context) {
 
 // GET /api/pingmon/monitors/:id/heartbeats?duration=1h|3h|24h|7d  (latency chart data)
 func GetPingHeartbeats(c *gin.Context) {
-	id := c.Param("id")
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid monitor id"})
+		return
+	}
 	durations := map[string]time.Duration{
 		"1h": time.Hour, "3h": 3 * time.Hour, "6h": 6 * time.Hour,
 		"24h": 24 * time.Hour, "7d": 7 * 24 * time.Hour,
@@ -250,12 +253,11 @@ func GetPingHeartbeats(c *gin.Context) {
 	}
 
 	var rows *sql.Rows
-	var err error
 	if d > 24*time.Hour {
 		// Bucket into 15-minute averages to keep the chart light
 		rows, err = db.DB.Query(`
 			SELECT MIN(status), AVG(latency_ms),
-			       strftime('%Y-%m-%d %H:', timestamp) || printf('%02d', (CAST(strftime('%M', timestamp) AS INTEGER) / 15) * 15) || ':00' AS bucket
+			       to_char(date_trunc('hour', timestamp AT TIME ZONE 'UTC') + (floor(extract(minute FROM timestamp AT TIME ZONE 'UTC') / 15) * interval '15 minutes'), 'YYYY-MM-DD"T"HH24:MI:00"Z"') AS bucket
 			FROM ping_heartbeats WHERE monitor_id = ? AND timestamp >= ?
 			GROUP BY bucket ORDER BY bucket ASC`, id, sinceUTC(d))
 	} else {
@@ -271,14 +273,15 @@ func GetPingHeartbeats(c *gin.Context) {
 	for rows.Next() {
 		var b pingBeat
 		var lat sql.NullFloat64
-		if err := rows.Scan(&b.Status, &lat, &b.Timestamp); err != nil {
+		var rawTS interface{}
+		if err := rows.Scan(&b.Status, &lat, &rawTS); err != nil {
 			continue
 		}
 		if lat.Valid {
 			v := lat.Float64
 			b.LatencyMs = &v
 		}
-		b.Timestamp = toISO(b.Timestamp)
+		b.Timestamp = toISO(rawTS)
 		beats = append(beats, b)
 	}
 	c.JSON(http.StatusOK, beats)
@@ -397,18 +400,18 @@ func SavePingMonitor(c *gin.Context) {
 			return
 		}
 	} else {
-		res, err := db.DB.Exec(`
+		err := db.DB.QueryRow(`
 			INSERT INTO ping_monitors (
 				name, host, monitor_type, docker_host, docker_container, group_id,
 				interval_sec, retries, timeout_sec, notify, enabled
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			RETURNING id`,
 			req.Name, req.Host, req.MonitorType, req.DockerHost, req.DockerContainer, groupVal,
-			req.IntervalSec, req.Retries, req.TimeoutSec, boolInt(req.Notify), boolInt(req.Enabled))
+			req.IntervalSec, req.Retries, req.TimeoutSec, boolInt(req.Notify), boolInt(req.Enabled)).Scan(&id)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create monitor"})
 			return
 		}
-		id, _ = res.LastInsertId()
 	}
 
 	if req.GroupID != nil && *req.GroupID > 0 {

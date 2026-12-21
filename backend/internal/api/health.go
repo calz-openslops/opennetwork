@@ -57,7 +57,7 @@ func GetHostsHealth(c *gin.Context) {
 			LIMIT 1
 		)
 		WHERE h.enabled = 1
-		ORDER BY h.name COLLATE NOCASE`)
+		ORDER BY LOWER(h.name)`)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch host health"})
 		return
@@ -132,7 +132,11 @@ func GetHostsHealth(c *gin.Context) {
 
 // GET /api/hosts/:id/health?duration=1h|6h|24h|7d
 func GetHostHealthHistory(c *gin.Context) {
-	hostID := c.Param("id")
+	hostID, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid host ID"})
+		return
+	}
 	durations := map[string]time.Duration{
 		"1h":  time.Hour,
 		"6h":  6 * time.Hour,
@@ -146,30 +150,27 @@ func GetHostHealthHistory(c *gin.Context) {
 
 	endTime := time.Now().UTC()
 	startTime := endTime.Add(-d)
-	startSQL := startTime.Format("2006-01-02 15:04:05")
-	endSQL := endTime.Format("2006-01-02 15:04:05")
 
 	var rows *sql.Rows
-	var err error
 	if d > 24*time.Hour {
 		rows, err = db.DB.Query(`
 			SELECT AVG(cpu_percent), AVG(ram_percent), AVG(temp_celsius),
-			       CAST(ROUND(AVG(ports_up)) AS INTEGER), MAX(ports_total),
-			       strftime('%Y-%m-%dT%H:', datetime(timestamp)) || printf('%02d', (CAST(strftime('%M', datetime(timestamp)) AS INTEGER) / 15) * 15) || ':00Z' AS bucket
+			       ROUND(AVG(ports_up))::INTEGER, MAX(ports_total),
+			       to_char(date_trunc('hour', timestamp AT TIME ZONE 'UTC') + (floor(extract(minute FROM timestamp AT TIME ZONE 'UTC') / 15) * interval '15 minutes'), 'YYYY-MM-DD"T"HH24:MI:00"Z"') AS bucket
 			FROM host_health_metrics
 			WHERE host_id = ?
-			  AND datetime(timestamp) >= datetime(?)
-			  AND datetime(timestamp) <= datetime(?)
+			  AND timestamp >= ?
+			  AND timestamp <= ?
 			GROUP BY bucket
-			ORDER BY bucket ASC`, hostID, startSQL, endSQL)
+			ORDER BY bucket ASC`, hostID, startTime, endTime)
 	} else {
 		rows, err = db.DB.Query(`
 			SELECT cpu_percent, ram_percent, temp_celsius, ports_up, ports_total, timestamp
 			FROM host_health_metrics
 			WHERE host_id = ?
-			  AND datetime(timestamp) >= datetime(?)
-			  AND datetime(timestamp) <= datetime(?)
-			ORDER BY datetime(timestamp) ASC`, hostID, startSQL, endSQL)
+			  AND timestamp >= ?
+			  AND timestamp <= ?
+			ORDER BY timestamp ASC`, hostID, startTime, endTime)
 	}
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch host health history"})

@@ -54,7 +54,7 @@ func GetPingGroups(c *gin.Context) {
 		SELECT id, name, COALESCE(description, ''), COALESCE(color, '#10b981'),
 		       COALESCE(alert_mode, 'individual'), sort_order
 		FROM ping_groups
-		ORDER BY sort_order ASC, name COLLATE NOCASE ASC`)
+		ORDER BY sort_order ASC, LOWER(name) ASC`)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to load monitor groups"})
 		return
@@ -162,7 +162,7 @@ func SavePingGroup(c *gin.Context) {
 			WHERE id = ?`,
 			req.Name, req.Description, req.Color, req.AlertMode, req.SortOrder, id)
 		if err != nil {
-			if strings.Contains(err.Error(), "UNIQUE") {
+			if db.IsUniqueViolation(err) {
 				c.JSON(http.StatusConflict, gin.H{"error": "A group with this name already exists"})
 				return
 			}
@@ -174,19 +174,19 @@ func SavePingGroup(c *gin.Context) {
 			return
 		}
 	} else {
-		res, err := db.DB.Exec(`
+		err := db.DB.QueryRow(`
 			INSERT INTO ping_groups (name, description, color, alert_mode, sort_order)
-			VALUES (?, ?, ?, ?, ?)`,
-			req.Name, req.Description, req.Color, req.AlertMode, req.SortOrder)
+			VALUES (?, ?, ?, ?, ?)
+			RETURNING id`,
+			req.Name, req.Description, req.Color, req.AlertMode, req.SortOrder).Scan(&id)
 		if err != nil {
-			if strings.Contains(err.Error(), "UNIQUE") {
+			if db.IsUniqueViolation(err) {
 				c.JSON(http.StatusConflict, gin.H{"error": "A group with this name already exists"})
 				return
 			}
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create group"})
 			return
 		}
-		id, _ = res.LastInsertId()
 	}
 
 	// Optional bulk monitor membership update

@@ -705,6 +705,44 @@
               </div>
               
               <div class="space-y-8 max-w-3xl">
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div class="bg-on-elevated border border-on-border rounded-xl p-5">
+                    <div class="flex items-center justify-between mb-2">
+                      <span class="text-xs font-bold uppercase tracking-wider text-on-muted">Primary Database</span>
+                      <span class="inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-500 border border-emerald-500/30">
+                        <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+                        {{ dbStats.db_engine || 'PostgreSQL' }}
+                      </span>
+                    </div>
+                    <div class="text-2xl font-bold text-on-text font-mono">{{ dbStats.database_size_mb || '—' }}</div>
+                    <div class="text-xs text-on-muted mt-1.5 flex flex-wrap gap-x-3 gap-y-1">
+                      <span v-if="dbStats.postgres_version">v{{ dbStats.postgres_version }}</span>
+                      <span>{{ (dbStats.total_metrics ?? 0).toLocaleString() }} metric rows</span>
+                      <span>{{ dbStats.total_hosts ?? 0 }} SNMP hosts</span>
+                    </div>
+                  </div>
+
+                  <div class="bg-on-elevated border border-on-border rounded-xl p-5">
+                    <div class="flex items-center justify-between mb-2">
+                      <span class="text-xs font-bold uppercase tracking-wider text-on-muted">Cache &amp; Stream Broker</span>
+                      <span
+                        class="inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-0.5 rounded-full border"
+                        :class="dbStats.redis_connected
+                          ? 'bg-emerald-500/15 text-emerald-500 border-emerald-500/30'
+                          : 'bg-amber-500/15 text-amber-500 border-amber-500/30'"
+                      >
+                        <span class="w-1.5 h-1.5 rounded-full" :class="dbStats.redis_connected ? 'bg-emerald-500' : 'bg-amber-500'"></span>
+                        {{ dbStats.redis_connected ? 'Redis Connected' : 'Redis Offline' }}
+                      </span>
+                    </div>
+                    <div class="text-2xl font-bold text-on-text font-mono">{{ dbStats.redis_memory || '—' }}</div>
+                    <div class="text-xs text-on-muted mt-1.5 flex flex-wrap gap-x-3 gap-y-1">
+                      <span v-if="dbStats.redis_addr" class="font-mono">{{ dbStats.redis_addr }}</span>
+                      <span v-if="dbStats.redis_connected">{{ dbStats.redis_keys ?? 0 }} cached keys</span>
+                    </div>
+                  </div>
+                </div>
+
                 <div class="bg-on-elevated border border-on-border rounded-xl p-6">
                   <h4 class="text-lg font-bold text-on-text mb-2">Data Retention Policy</h4>
                   <p class="text-sm text-on-muted mb-6">Select how long history should be kept (bandwidth graphs and device heartbeats). The background housekeeper runs once daily to sweep old data.</p>
@@ -831,7 +869,7 @@ import { useDialog } from '../composables/useDialog'
 import AppModal from '../components/AppModal.vue'
 
 const dialog = useDialog()
-const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.1.1'
+const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.0'
 
 const props = defineProps({
   // 'bandwidth' = Tool 1 settings (hosts, alert rules); 'general' = shared settings
@@ -941,7 +979,18 @@ const portCache = ref({})
 // --- WEBHOOKS & DATABASE STATE ---
 const telegram = ref({ bot_token: '', chat_id: '', enabled: false })
 const mattermost = ref({ webhook_url: '', enabled: false })
-const dbSettings = ref({ retention_days: 7 }) 
+const dbSettings = ref({ retention_days: 7 })
+const dbStats = ref({
+  db_engine: 'PostgreSQL',
+  postgres_version: '',
+  database_size_mb: '',
+  total_metrics: 0,
+  total_hosts: 0,
+  redis_connected: false,
+  redis_addr: '',
+  redis_keys: 0,
+  redis_memory: ''
+})
 const isPurging = ref(false)
 
 // ==========================================
@@ -1483,8 +1532,21 @@ const fetchDbSettings = async () => {
     const res = await fetch(apiUrl, { headers: getAuthHeadersGet() })
     if (res.ok) {
       const data = await res.json()
-      if (data && data.retention_days) {
-        dbSettings.value.retention_days = parseInt(data.retention_days, 10)
+      if (data) {
+        if (data.retention_days) {
+          dbSettings.value.retention_days = parseInt(data.retention_days, 10)
+        }
+        dbStats.value = {
+          db_engine: data.db_engine || 'PostgreSQL',
+          postgres_version: data.postgres_version || '',
+          database_size_mb: data.database_size_mb || '—',
+          total_metrics: data.total_metrics ?? 0,
+          total_hosts: data.total_hosts ?? 0,
+          redis_connected: !!data.redis_connected,
+          redis_addr: data.redis_addr || '',
+          redis_keys: data.redis_keys ?? 0,
+          redis_memory: data.redis_memory || ''
+        }
       }
     }
   } catch (err) { console.error("Failed fetching database settings:", err) }
@@ -1534,6 +1596,7 @@ const triggerManualPurge = async () => {
     if (res.ok) {
       const data = await res.json().catch(() => ({}))
       dialog.toast.success('Purge complete', data.message || 'Old historical records have been cleaned.')
+      fetchDbSettings()
     } else {
       const data = await res.json().catch(() => ({}))
       dialog.toast.error('Purge failed', data.error || 'Could not purge database records.')

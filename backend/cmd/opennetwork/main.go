@@ -7,6 +7,7 @@ import (
 	"opennetwork/internal/api"
 	"opennetwork/internal/db"
 	"opennetwork/internal/housekeeper"
+	"opennetwork/internal/logcollector"
 	"opennetwork/internal/models"
 	"opennetwork/internal/perfmon"
 	"opennetwork/internal/pingmon"
@@ -17,34 +18,15 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-func resolveDBPath() string {
-	const newPath = "data/opennetwork.db"
-	const legacyPath = "data/hermes.db"
-
-	_ = os.MkdirAll("data", 0755)
-
-	if _, err := os.Stat(newPath); os.IsNotExist(err) {
-		if _, legacyErr := os.Stat(legacyPath); legacyErr == nil {
-			if renameErr := os.Rename(legacyPath, newPath); renameErr == nil {
-				log.Printf("Migrated legacy database %s -> %s", legacyPath, newPath)
-			} else {
-				return legacyPath
-			}
-		}
-	}
-
-	return newPath
-}
-
 func main() {
-	// 1. Initialize the SQLite Database
-	db.InitDB(resolveDBPath())
-	defer db.DB.Close()
+	// 1. Initialize PostgreSQL & Redis connections
+	db.InitFromEnv()
+	defer db.Close()
 
-	// 2. Automatically Prep Auth Tables & Seed Default Admin User
+	// 2. Automatically Seed Default Admin User if empty
 	ensureAuthSystem()
 
-	fmt.Println("\nInitialization successful! opennetwork database is prepped and ready.")
+	fmt.Printf("\nInitialization successful! opennetwork ready (%s).\n", db.HealthSummary())
 	fmt.Println("-------------------------------------------------------------------")
 
 	// 3. START THE BACKGROUND POLLING ENGINE
@@ -55,6 +37,9 @@ func main() {
 
 	// 3c. START THE PING PERFORMANCE MONITOR (Tool 3: DNS/URL latency analytics)
 	perfmon.Start()
+
+	// 3d. START THE ROUTER LOG COLLECTOR (Tool 5: Syslog UDP/TCP + UniFi API)
+	logcollector.Start()
 
 	// 4. START THE BACKGROUND HOUSEKEEPER (Janitor)
 	housekeeper.Start()
@@ -71,35 +56,11 @@ func main() {
 	}
 }
 
-// ensureAuthSystem automatically bootstraps our login security infrastructure
+// ensureAuthSystem seeds the default admin account when no users exist yet.
 func ensureAuthSystem() {
-	// Create Users Table
-	_, err := db.DB.Exec(`
-		CREATE TABLE IF NOT EXISTS users (
-			id INTEGER PRIMARY KEY AUTOINCREMENT,
-			username TEXT UNIQUE NOT NULL,
-			password_hash TEXT NOT NULL,
-			role TEXT NOT NULL
-		);`)
-	if err != nil {
-		log.Fatalf("Failed to build users security layer: %v", err)
-	}
-
-	// Create Sessions Table
-	_, err = db.DB.Exec(`
-		CREATE TABLE IF NOT EXISTS sessions (
-			token TEXT PRIMARY KEY,
-			user_id INTEGER NOT NULL,
-			expires_at DATETIME NOT NULL,
-			FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
-		);`)
-	if err != nil {
-		log.Fatalf("Failed to build sessions layer: %v", err)
-	}
-
 	// Check if any administrator accounts exist
 	var count int
-	err = db.DB.QueryRow("SELECT COUNT(*) FROM users").Scan(&count)
+	err := db.DB.QueryRow("SELECT COUNT(*) FROM users").Scan(&count)
 	if err != nil {
 		log.Fatalf("Failed checking database user state: %v", err)
 	}
@@ -131,14 +92,10 @@ func syncHostInDB(host models.Host) (int64, error) {
 	err := db.DB.QueryRow("SELECT id FROM hosts WHERE ip = ?", host.IP).Scan(&id)
 
 	if err == sql.ErrNoRows {
-		result, err := db.DB.Exec(
-			"INSERT INTO hosts (name, ip, community, enabled) VALUES (?, ?, ?, ?)",
+		err = db.DB.QueryRow(
+			"INSERT INTO hosts (name, ip, community, enabled) VALUES (?, ?, ?, ?) RETURNING id",
 			host.Name, host.IP, host.Community, 1,
-		)
-		if err != nil {
-			return 0, err
-		}
-		id, err = result.LastInsertId()
+		).Scan(&id)
 		if err != nil {
 			return 0, err
 		}
