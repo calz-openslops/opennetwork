@@ -499,7 +499,7 @@ import AppModal from '../../components/AppModal.vue'
 import { useDialog } from '../../composables/useDialog'
 
 const dialog = useDialog()
-const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.0'
+const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.1'
 
 const currentUserRole = ref('')
 const canEdit = computed(() => currentUserRole.value !== 'guest')

@@ -869,7 +869,7 @@ import { useDialog } from '../composables/useDialog'
 import AppModal from '../components/AppModal.vue'
 
 const dialog = useDialog()
-const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.0'
+const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.1'
 
 const props = defineProps({
   // 'bandwidth' = Tool 1 settings (hosts, alert rules); 'general' = shared settings

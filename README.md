@@ -28,7 +28,7 @@ docker compose up -d --build
 Or pull the pre-built multi-arch image (`amd64` / `arm64`) from GitHub Container Registry:
 
 ```bash
-docker pull ghcr.io/calz-openslops/opennetwork:1.0.0
+docker pull ghcr.io/calz-openslops/opennetwork:1.0.1
 docker pull ghcr.io/calz-openslops/opennetwork:latest
 ```
 
@@ -44,7 +44,8 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-opennetwork}
       POSTGRES_DB: ${POSTGRES_DB:-opennetwork}
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      # Local bind mount keeps PostgreSQL data safe across re-pulls, down -v, and folder moves
+      - ./data/postgres:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-opennetwork} -d ${POSTGRES_DB:-opennetwork}"]
       interval: 5s
@@ -57,7 +58,7 @@ services:
     container_name: opennetwork-redis
     command: ["redis-server", "--save", "60", "1", "--loglevel", "warning"]
     volumes:
-      - redis_data:/data
+      - ./data/redis:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -87,12 +88,9 @@ services:
       # Read-only Docker socket access (required for local Docker Container monitoring in Tool 2)
       - /var/run/docker.sock:/var/run/docker.sock:ro
     restart: unless-stopped
-
-volumes:
-  postgres_data:
-  redis_data:
 ```
 
+> **Data Persistence & Upgrades:** Database files are stored directly on your host in `./data/postgres` and `./data/redis`, so they remain safe across `docker compose pull && docker compose up -d`, `docker compose down -v`, and folder backups.
 > **Docker Socket Note:** Mounting `/var/run/docker.sock:/var/run/docker.sock:ro` is required to browse and monitor local Docker containers via **Tool 2 (Device Monitor)**.
 
 Once running, access the dashboard at `http://<your-server-ip>:8014`.

@@ -557,7 +557,7 @@ import AppModal from '../../components/AppModal.vue'
 const route = useRoute()
 const router = useRouter()
 const dialog = useDialog()
-const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.0'
+const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.1'
 
 const targets = ref([])
 const targetSearch = ref('')

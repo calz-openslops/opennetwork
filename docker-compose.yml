@@ -7,7 +7,8 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-opennetwork}
       POSTGRES_DB: ${POSTGRES_DB:-opennetwork}
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      # Local bind mount keeps PostgreSQL data safe across re-pulls, down -v, and folder moves
+      - ./data/postgres:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-opennetwork} -d ${POSTGRES_DB:-opennetwork}"]
       interval: 5s
@@ -20,7 +21,7 @@ services:
     container_name: opennetwork-redis
     command: ["redis-server", "--save", "60", "1", "--loglevel", "warning"]
     volumes:
-      - redis_data:/data
+      - ./data/redis:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -50,7 +51,3 @@ services:
       # Read-only Docker socket mount for Tool 2 local Docker Container monitoring
       - /var/run/docker.sock:/var/run/docker.sock:ro
     restart: unless-stopped
-
-volumes:
-  postgres_data:
-  redis_data:
