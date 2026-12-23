@@ -40,15 +40,16 @@ type Metric struct {
 
 // AlertRule matches the exact structure we built in the Vue frontend
 type AlertRule struct {
-	ID                    int    `json:"id"`
-	HostID                int    `json:"host_id"`
+	ID                    int      `json:"id"`
+	HostID                int      `json:"host_id"`
 	Ports                 []string `json:"ports"`
-	Direction             string `json:"direction"`
-	AlertThresholdMbps    int    `json:"alert_threshold_mbps"`
-	AlertDurationMins     int    `json:"alert_duration_mins"`
-	AlertTemplate         string `json:"alert_template"`
-	RecoveryThresholdMbps int    `json:"recovery_threshold_mbps"`
-	RecoveryDurationMins  int    `json:"recovery_duration_mins"`
-	RecoveryTemplate      string `json:"recovery_template"`
-	Enabled               bool   `json:"enabled"`
+	Direction             string   `json:"direction"`
+	AlertThresholdMbps    int      `json:"alert_threshold_mbps"`
+	AlertDurationMins     int      `json:"alert_duration_mins"`
+	AlertTemplate         string   `json:"alert_template"`
+	RecoveryThresholdMbps int      `json:"recovery_threshold_mbps"`
+	RecoveryDurationMins  int      `json:"recovery_duration_mins"`
+	RecoveryTemplate      string   `json:"recovery_template"`
+	AlertCap              int      `json:"alert_cap"` // 0 = unlimited, >= 1 = max alerts until recovered
+	Enabled               bool     `json:"enabled"`
 }

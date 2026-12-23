@@ -51,9 +51,9 @@ func doJSON(r *gin.Engine, method, path string, payload interface{}) *httptest.R
 func TestPingGroupsLifecycleAndBulkActions(t *testing.T) {
 	r := setupGroupTestRouter(t)
 
-	// 1. Create two monitors (ungrouped initially)
+	// 1. Create two monitors (ungrouped initially), testing explicit alert_cap=0 (Unlimited) & alert_cap=3
 	w := doJSON(r, "POST", "/api/pingmon/monitors", map[string]interface{}{
-		"name": "Core Router", "host": "10.0.0.1", "monitor_type": "ping", "enabled": true, "notify": true,
+		"name": "Core Router", "host": "10.0.0.1", "monitor_type": "ping", "enabled": true, "notify": true, "alert_cap": 0,
 	})
 	if w.Code != http.StatusOK {
 		t.Fatalf("create monitor 1 failed: %d %s", w.Code, w.Body.String())
@@ -62,7 +62,7 @@ func TestPingGroupsLifecycleAndBulkActions(t *testing.T) {
 	_ = json.Unmarshal(w.Body.Bytes(), &m1)
 
 	w = doJSON(r, "POST", "/api/pingmon/monitors", map[string]interface{}{
-		"name": "Edge Firewall", "host": "10.0.0.2", "monitor_type": "ping", "enabled": true, "notify": true,
+		"name": "Edge Firewall", "host": "10.0.0.2", "monitor_type": "ping", "enabled": true, "notify": true, "alert_cap": 3,
 	})
 	if w.Code != http.StatusOK {
 		t.Fatalf("create monitor 2 failed: %d %s", w.Code, w.Body.String())
@@ -74,12 +74,13 @@ func TestPingGroupsLifecycleAndBulkActions(t *testing.T) {
 	_, _ = db.DB.Exec(`INSERT INTO ping_heartbeats (monitor_id, status, latency_ms, message, timestamp) VALUES (?, 1, 1.5, 'ok', '2026-12-20 06:00:00')`, m1.ID)
 	_, _ = db.DB.Exec(`INSERT INTO ping_heartbeats (monitor_id, status, latency_ms, message, timestamp) VALUES (?, 0, NULL, 'timeout', '2026-12-20 06:00:00')`, m2.ID)
 
-	// 2. Create group assigning both monitors
+	// 2. Create group assigning both monitors (with alert_cap=2)
 	w = doJSON(r, "POST", "/api/pingmon/groups", map[string]interface{}{
 		"name":        "Core Network",
 		"description": "Critical core devices",
 		"color":       "#3b82f6",
 		"alert_mode":  "outage_only",
+		"alert_cap":   2,
 		"monitor_ids": []int64{m1.ID, m2.ID},
 	})
 	if w.Code != http.StatusOK {
@@ -101,7 +102,7 @@ func TestPingGroupsLifecycleAndBulkActions(t *testing.T) {
 		t.Fatalf("expected 1 group, got %d (%s)", len(groups), w.Body.String())
 	}
 	g := groups[0]
-	if g.TotalCount != 2 || g.UpCount != 1 || g.DownCount != 1 || g.Status != "down" || g.AlertMode != "outage_only" {
+	if g.TotalCount != 2 || g.UpCount != 1 || g.DownCount != 1 || g.Status != "down" || g.AlertMode != "outage_only" || g.AlertCap != 2 {
 		t.Fatalf("unexpected group rollup: %+v", g)
 	}
 

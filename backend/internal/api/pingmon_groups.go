@@ -21,6 +21,7 @@ type pingGroupResponse struct {
 	Description  string `json:"description"`
 	Color        string `json:"color"`
 	AlertMode    string `json:"alert_mode"` // individual | outage_only | muted
+	AlertCap     int    `json:"alert_cap"`  // 0 = unlimited, >= 1 = max group outage alerts until recovered
 	SortOrder    int    `json:"sort_order"`
 	TotalCount   int    `json:"total_count"`
 	UpCount      int    `json:"up_count"`
@@ -36,6 +37,7 @@ type pingGroupRequest struct {
 	Description string   `json:"description"`
 	Color       string   `json:"color"`
 	AlertMode   string   `json:"alert_mode"`
+	AlertCap    *int     `json:"alert_cap"`
 	SortOrder   int      `json:"sort_order"`
 	MonitorIDs  *[]int64 `json:"monitor_ids,omitempty"`
 }
@@ -52,7 +54,7 @@ func normalizeGroupColor(c string) string {
 func GetPingGroups(c *gin.Context) {
 	rows, err := db.DB.Query(`
 		SELECT id, name, COALESCE(description, ''), COALESCE(color, '#10b981'),
-		       COALESCE(alert_mode, 'individual'), sort_order
+		       COALESCE(alert_mode, 'individual'), alert_cap, sort_order
 		FROM ping_groups
 		ORDER BY sort_order ASC, LOWER(name) ASC`)
 	if err != nil {
@@ -64,7 +66,7 @@ func GetPingGroups(c *gin.Context) {
 	idxByID := map[int64]int{}
 	for rows.Next() {
 		var g pingGroupResponse
-		if err := rows.Scan(&g.ID, &g.Name, &g.Description, &g.Color, &g.AlertMode, &g.SortOrder); err != nil {
+		if err := rows.Scan(&g.ID, &g.Name, &g.Description, &g.Color, &g.AlertMode, &g.AlertCap, &g.SortOrder); err != nil {
 			continue
 		}
 		g.AlertMode = pingmon.NormalizeGroupAlertMode(g.AlertMode)
@@ -153,14 +155,18 @@ func SavePingGroup(c *gin.Context) {
 	}
 	req.Color = normalizeGroupColor(req.Color)
 	req.AlertMode = pingmon.NormalizeGroupAlertMode(req.AlertMode)
+	alertCap := 1
+	if req.AlertCap != nil {
+		alertCap = clamp(*req.AlertCap, 0, 100)
+	}
 
 	id := req.ID
 	if id > 0 {
 		res, err := db.DB.Exec(`
 			UPDATE ping_groups
-			SET name = ?, description = ?, color = ?, alert_mode = ?, sort_order = ?
+			SET name = ?, description = ?, color = ?, alert_mode = ?, alert_cap = ?, sort_order = ?
 			WHERE id = ?`,
-			req.Name, req.Description, req.Color, req.AlertMode, req.SortOrder, id)
+			req.Name, req.Description, req.Color, req.AlertMode, alertCap, req.SortOrder, id)
 		if err != nil {
 			if db.IsUniqueViolation(err) {
 				c.JSON(http.StatusConflict, gin.H{"error": "A group with this name already exists"})
@@ -175,10 +181,10 @@ func SavePingGroup(c *gin.Context) {
 		}
 	} else {
 		err := db.DB.QueryRow(`
-			INSERT INTO ping_groups (name, description, color, alert_mode, sort_order)
-			VALUES (?, ?, ?, ?, ?)
+			INSERT INTO ping_groups (name, description, color, alert_mode, alert_cap, sort_order)
+			VALUES (?, ?, ?, ?, ?, ?)
 			RETURNING id`,
-			req.Name, req.Description, req.Color, req.AlertMode, req.SortOrder).Scan(&id)
+			req.Name, req.Description, req.Color, req.AlertMode, alertCap, req.SortOrder).Scan(&id)
 		if err != nil {
 			if db.IsUniqueViolation(err) {
 				c.JSON(http.StatusConflict, gin.H{"error": "A group with this name already exists"})
@@ -286,7 +292,7 @@ func GroupBulkAction(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"message": "Group monitors updated", "affected": len(mids)})
 
 	case "mute":
-		if _, err := db.DB.Exec(`UPDATE ping_groups SET alert_mode = ?, in_outage = 0, outage_since = '' WHERE id = ?`, pingmon.GroupAlertMuted, id); err != nil {
+		if _, err := db.DB.Exec(`UPDATE ping_groups SET alert_mode = ?, in_outage = 0, outage_since = '', alerts_sent = 0 WHERE id = ?`, pingmon.GroupAlertMuted, id); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to mute group"})
 			return
 		}
@@ -294,7 +300,7 @@ func GroupBulkAction(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"message": "Group alerts muted"})
 
 	case "unmute":
-		if _, err := db.DB.Exec(`UPDATE ping_groups SET alert_mode = ?, in_outage = 0, outage_since = '' WHERE id = ?`, pingmon.GroupAlertIndividual, id); err != nil {
+		if _, err := db.DB.Exec(`UPDATE ping_groups SET alert_mode = ?, in_outage = 0, outage_since = '', alerts_sent = 0 WHERE id = ?`, pingmon.GroupAlertIndividual, id); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to unmute group"})
 			return
 		}

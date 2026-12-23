@@ -101,16 +101,20 @@ type monitor struct {
 	GroupID         sql.NullInt64
 	GroupName       string
 	GroupAlertMode  string
+	GroupAlertCap   int
 	IntervalSec     int
 	Retries         int
 	TimeoutSec      int
 	Notify          bool
+	AlertCap        int
 }
 
 type groupOutageState struct {
 	initialized bool
 	inOutage    bool
 	downAt      time.Time
+	alertsSent  int
+	lastAlertAt time.Time
 }
 
 type monitorState struct {
@@ -120,6 +124,7 @@ type monitorState struct {
 	lastStatus    int // last heartbeat status
 	lastImportant int // last confirmed UP/DOWN
 	lastChange    time.Time
+	alertsSent    int
 	initialized   bool
 }
 
@@ -159,8 +164,8 @@ func ResetGroupState(groupID int64) {
 func loadMonitors() ([]monitor, error) {
 	rows, err := db.DB.Query(`
 		SELECT pm.id, pm.name, pm.host, pm.monitor_type, pm.docker_host, pm.docker_container,
-		       pm.group_id, COALESCE(g.name, ''), COALESCE(g.alert_mode, 'individual'),
-		       pm.interval_sec, pm.retries, pm.timeout_sec, pm.notify
+		       pm.group_id, COALESCE(g.name, ''), COALESCE(g.alert_mode, 'individual'), COALESCE(g.alert_cap, 1),
+		       pm.interval_sec, pm.retries, pm.timeout_sec, pm.notify, pm.alert_cap
 		FROM ping_monitors pm
 		LEFT JOIN ping_groups g ON g.id = pm.group_id
 		WHERE pm.enabled = 1`)
@@ -174,8 +179,8 @@ func loadMonitors() ([]monitor, error) {
 		var notifyInt int
 		if err := rows.Scan(
 			&m.ID, &m.Name, &m.Host, &m.MonitorType, &m.DockerHost, &m.DockerContainer,
-			&m.GroupID, &m.GroupName, &m.GroupAlertMode,
-			&m.IntervalSec, &m.Retries, &m.TimeoutSec, &notifyInt,
+			&m.GroupID, &m.GroupName, &m.GroupAlertMode, &m.GroupAlertCap,
+			&m.IntervalSec, &m.Retries, &m.TimeoutSec, &notifyInt, &m.AlertCap,
 		); err != nil {
 			continue
 		}
@@ -233,6 +238,9 @@ func restoreState(m monitor, st *monitorState) {
 		st.lastImportant = status
 		st.lastStatus = status
 		st.lastChange = ts.UTC()
+		if status == StatusDown {
+			st.alertsSent = 1
+		}
 	} else if err != sql.ErrNoRows {
 		log.Printf("[pingmon] restore state failed for %s: %v", m.Name, err)
 	}
@@ -301,8 +309,48 @@ func processCheckResult(m monitor, st *monitorState, latency float64, message st
 	}
 	st.lastStatus = status
 
-	// Only confirmed UP/DOWN transitions are "important"
-	if status == StatusPending || status == st.lastImportant {
+	// Pending retries never alert
+	if status == StatusPending {
+		return
+	}
+
+	// Ongoing DOWN check (already confirmed DOWN): allow capped reminder alerts up to m.AlertCap
+	if status == st.lastImportant {
+		if status != StatusDown {
+			return
+		}
+		groupLine := ""
+		if m.GroupID.Valid && m.GroupName != "" {
+			switch m.GroupAlertMode {
+			case GroupAlertMuted:
+				return
+			case GroupAlertOutageOnly:
+				handleGroupOutageAlert(m, status, now, true)
+				return
+			default:
+				if up, _, total := groupHealthCounts(m.GroupID.Int64); total > 0 {
+					groupLine = fmt.Sprintf("\n📁 Group: *%s* (%d/%d online)", m.GroupName, up, total)
+				} else {
+					groupLine = fmt.Sprintf("\n📁 Group: *%s*", m.GroupName)
+				}
+			}
+		}
+		if !m.Notify || (m.AlertCap > 0 && st.alertsSent >= m.AlertCap) {
+			return
+		}
+		st.alertsSent++
+		capSuffix := notify.FormatCapSuffix(st.alertsSent, m.AlertCap)
+		var msg string
+		if m.MonitorType == TypeDocker {
+			target := fmt.Sprintf("`%s` on `%s`", m.DockerContainer, m.DockerHost)
+			msg = fmt.Sprintf("🔴 *opennetwork Device Monitor — STILL OFFLINE*\n🐳 *%s* (%s) is still *OFFLINE*%s\nReason: %s\nTime: %s UTC%s",
+				m.Name, target, groupLine, message, now.Format(TimeLayout), capSuffix)
+		} else {
+			msg = fmt.Sprintf("🔴 *opennetwork Device Monitor — STILL OFFLINE*\n*%s* (`%s`) is still *OFFLINE*%s\nReason: %s\nTime: %s UTC%s",
+				m.Name, m.Host, groupLine, message, now.Format(TimeLayout), capSuffix)
+		}
+		notify.Dispatch(msg)
+		log.Printf("[pingmon] %s (%s) still down reminder #%d (cap=%d)", m.Name, m.Host, st.alertsSent, m.AlertCap)
 		return
 	}
 
@@ -319,6 +367,12 @@ func processCheckResult(m monitor, st *monitorState, latency float64, message st
 		return
 	}
 
+	if status == StatusUp {
+		st.alertsSent = 0
+	} else {
+		st.alertsSent = 0
+	}
+
 	// Group-aware alerting policy
 	groupLine := ""
 	if m.GroupID.Valid && m.GroupName != "" {
@@ -327,7 +381,7 @@ func processCheckResult(m monitor, st *monitorState, latency float64, message st
 			log.Printf("[pingmon] %s status changed -> %d (alert muted by group %q)", m.Name, status, m.GroupName)
 			return
 		case GroupAlertOutageOnly:
-			handleGroupOutageAlert(m, status, now)
+			handleGroupOutageAlert(m, status, now, false)
 			return
 		default:
 			if up, _, total := groupHealthCounts(m.GroupID.Int64); total > 0 {
@@ -342,12 +396,18 @@ func processCheckResult(m monitor, st *monitorState, latency float64, message st
 		return
 	}
 
+	capSuffix := ""
+	if status == StatusDown {
+		st.alertsSent = 1
+		capSuffix = notify.FormatCapSuffix(st.alertsSent, m.AlertCap)
+	}
+
 	var msg string
 	if m.MonitorType == TypeDocker {
 		target := fmt.Sprintf("`%s` on `%s`", m.DockerContainer, m.DockerHost)
 		if status == StatusDown {
-			msg = fmt.Sprintf("🔴 *opennetwork Device Monitor — OFFLINE*\n🐳 *%s* (%s) is *OFFLINE*%s\nReason: %s\nTime: %s UTC",
-				m.Name, target, groupLine, message, now.Format(TimeLayout))
+			msg = fmt.Sprintf("🔴 *opennetwork Device Monitor — OFFLINE*\n🐳 *%s* (%s) is *OFFLINE*%s\nReason: %s\nTime: %s UTC%s",
+				m.Name, target, groupLine, message, now.Format(TimeLayout), capSuffix)
 		} else {
 			downFor := ""
 			if !previousChange.IsZero() {
@@ -358,8 +418,8 @@ func processCheckResult(m monitor, st *monitorState, latency float64, message st
 		}
 	} else {
 		if status == StatusDown {
-			msg = fmt.Sprintf("🔴 *opennetwork Device Monitor — OFFLINE*\n*%s* (`%s`) is *OFFLINE*%s\nReason: %s\nTime: %s UTC",
-				m.Name, m.Host, groupLine, message, now.Format(TimeLayout))
+			msg = fmt.Sprintf("🔴 *opennetwork Device Monitor — OFFLINE*\n*%s* (`%s`) is *OFFLINE*%s\nReason: %s\nTime: %s UTC%s",
+				m.Name, m.Host, groupLine, message, now.Format(TimeLayout), capSuffix)
 		} else {
 			downFor := ""
 			if !previousChange.IsZero() {
@@ -400,7 +460,7 @@ func groupHealthCounts(groupID int64) (up, down, total int) {
 	return up, down, total
 }
 
-func handleGroupOutageAlert(m monitor, status int, now time.Time) {
+func handleGroupOutageAlert(m monitor, status int, now time.Time, isRepeat bool) {
 	gid := m.GroupID.Int64
 	up, down, total := groupHealthCounts(gid)
 	if total == 0 {
@@ -415,13 +475,18 @@ func handleGroupOutageAlert(m monitor, status int, now time.Time) {
 	}
 	// Restore persisted outage state across restarts or monitor edits so recovery is never missed
 	if !gs.initialized {
-		var inOutageInt int
+		var inOutageInt, sentInt int
 		var sinceStr string
-		if db.DB.QueryRow(`SELECT in_outage, COALESCE(outage_since, '') FROM ping_groups WHERE id = ?`, gid).Scan(&inOutageInt, &sinceStr) == nil {
+		if db.DB.QueryRow(`SELECT in_outage, COALESCE(outage_since, ''), COALESCE(alerts_sent, 0) FROM ping_groups WHERE id = ?`, gid).Scan(&inOutageInt, &sinceStr, &sentInt) == nil {
 			gs.inOutage = inOutageInt == 1
+			gs.alertsSent = sentInt
+			if gs.inOutage && gs.alertsSent == 0 {
+				gs.alertsSent = 1
+			}
 			if sinceStr != "" {
 				if parsed, perr := time.Parse(TimeLayout, sinceStr); perr == nil {
 					gs.downAt = parsed
+					gs.lastAlertAt = parsed
 				}
 			}
 		}
@@ -432,9 +497,27 @@ func handleGroupOutageAlert(m monitor, status int, now time.Time) {
 	if status == StatusDown && down == total && !gs.inOutage {
 		gs.inOutage = true
 		gs.downAt = now
-		_, _ = db.DB.Exec(`UPDATE ping_groups SET in_outage = 1, outage_since = ? WHERE id = ?`, now.Format(TimeLayout), gid)
-		msg = fmt.Sprintf("🔴 *opennetwork Group Outage — OFFLINE*\n📁 Group: *%s*\nAll *%d/%d* monitored targets are *OFFLINE*\nLast failed: *%s*\nTime: %s UTC",
-			m.GroupName, down, total, m.Name, now.Format(TimeLayout))
+		gs.alertsSent = 1
+		gs.lastAlertAt = now
+		_, _ = db.DB.Exec(`UPDATE ping_groups SET in_outage = 1, outage_since = ?, alerts_sent = 1 WHERE id = ?`, now.Format(TimeLayout), gid)
+		capSuffix := notify.FormatCapSuffix(gs.alertsSent, m.GroupAlertCap)
+		msg = fmt.Sprintf("🔴 *opennetwork Group Outage — OFFLINE*\n📁 Group: *%s*\nAll *%d/%d* monitored targets are *OFFLINE*\nLast failed: *%s*\nTime: %s UTC%s",
+			m.GroupName, down, total, m.Name, now.Format(TimeLayout), capSuffix)
+	} else if isRepeat && status == StatusDown && down == total && gs.inOutage {
+		if m.GroupAlertCap == 0 || gs.alertsSent < m.GroupAlertCap {
+			cooldown := time.Duration(m.IntervalSec) * time.Second
+			if cooldown < 10*time.Second {
+				cooldown = 60 * time.Second
+			}
+			if gs.lastAlertAt.IsZero() || now.Sub(gs.lastAlertAt) >= cooldown {
+				gs.alertsSent++
+				gs.lastAlertAt = now
+				_, _ = db.DB.Exec(`UPDATE ping_groups SET alerts_sent = ? WHERE id = ?`, gs.alertsSent, gid)
+				capSuffix := notify.FormatCapSuffix(gs.alertsSent, m.GroupAlertCap)
+				msg = fmt.Sprintf("🔴 *opennetwork Group Outage — STILL OFFLINE*\n📁 Group: *%s*\nAll *%d/%d* monitored targets remain *OFFLINE*\nTime: %s UTC%s",
+					m.GroupName, down, total, now.Format(TimeLayout), capSuffix)
+			}
+		}
 	} else if status == StatusUp && gs.inOutage {
 		downFor := ""
 		if !gs.downAt.IsZero() {
@@ -442,7 +525,9 @@ func handleGroupOutageAlert(m monitor, status int, now time.Time) {
 		}
 		gs.inOutage = false
 		gs.downAt = time.Time{}
-		_, _ = db.DB.Exec(`UPDATE ping_groups SET in_outage = 0, outage_since = '' WHERE id = ?`, gid)
+		gs.alertsSent = 0
+		gs.lastAlertAt = time.Time{}
+		_, _ = db.DB.Exec(`UPDATE ping_groups SET in_outage = 0, outage_since = '', alerts_sent = 0 WHERE id = ?`, gid)
 		msg = fmt.Sprintf("🟢 *opennetwork Group Outage — RECOVERED*\n📁 Group: *%s* is back *ONLINE* (%d/%d online)\nRecovered: *%s*%s\nTime: %s UTC",
 			m.GroupName, up, total, m.Name, downFor, now.Format(TimeLayout))
 	}

@@ -1,16 +1,15 @@
 package poller
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"log"
-	"net/http"
 	"strings"
 	"sync"
 	"time"
 
 	"opennetwork/internal/db"
+	"opennetwork/internal/notify"
 	"opennetwork/internal/snmpclient"
 	"opennetwork/internal/snmptemplate"
 
@@ -30,20 +29,40 @@ type cacheSample struct {
 type ruleState struct {
 	breachStartTime   time.Time
 	recoveryStartTime time.Time
+	lastAlertAt       time.Time
+	alertsSent        int
 	isAlerting        bool
 }
 
-type speedData struct {
-	downMbps float64
-	upMbps   float64
+type evalRule struct {
+	alertThresh float64
+	alertDur    int
+	alertTpl    string
+	recovThresh float64
+	recovDur    int
+	recovTpl    string
+	alertCap    int // 0 = unlimited, >= 1 = max alerts until recovered
 }
 
 var (
 	cacheMu      sync.Mutex
 	pollerCache  = make(map[cacheKey]cacheSample)
 	lastLivePoll = make(map[int64]time.Time)
+	alertMu      sync.Mutex
 	alertTracker = make(map[int]*ruleState)
 )
+
+// ResetAlertTracker clears in-memory bandwidth rule states after rules are edited.
+func ResetAlertTracker() {
+	alertMu.Lock()
+	defer alertMu.Unlock()
+	alertTracker = make(map[int]*ruleState)
+}
+
+type speedData struct {
+	downMbps float64
+	upMbps   float64
+}
 
 // Live cache that holds current Mbps of every port for alert evaluations
 var liveSpeedCache sync.Map
@@ -410,56 +429,38 @@ func PollInterfaceNow(interfaceID int64) error {
 
 // --- SUMMATION EXPERT ENGINE ---
 func evaluateAllAlerts(targets []MonitoredTarget) {
-	// 1. Fetch Telegram Settings
-	var tgToken, tgChatID, tgEnabled string
-	db.DB.QueryRow("SELECT value FROM settings WHERE key = 'telegram_bot_token'").Scan(&tgToken)
-	db.DB.QueryRow("SELECT value FROM settings WHERE key = 'telegram_chat_id'").Scan(&tgChatID)
-	db.DB.QueryRow("SELECT value FROM settings WHERE key = 'telegram_enabled'").Scan(&tgEnabled)
-
-	// 2. Fetch Mattermost Settings
-	var mmURL, mmChannel, mmEnabled string
-	db.DB.QueryRow("SELECT value FROM settings WHERE key = 'mattermost_webhook_url'").Scan(&mmURL)
-	db.DB.QueryRow("SELECT value FROM settings WHERE key = 'mattermost_channel'").Scan(&mmChannel)
-	db.DB.QueryRow("SELECT value FROM settings WHERE key = 'mattermost_enabled'").Scan(&mmEnabled)
-
-	isTgActive := tgEnabled == "true" && tgToken != "" && tgChatID != ""
-	isMmActive := mmEnabled == "true" && mmURL != ""
-
-	// Exit early only if BOTH notification providers are disabled or missing config
-	if !isTgActive && !isMmActive {
-		return
-	}
-
 	// Fetch all enabled rules regardless of host
 	rows, err := db.DB.Query(`
-        SELECT id, host_id, port, direction, alert_threshold_mbps, alert_duration_mins, alert_template, 
-               recovery_threshold_mbps, recovery_duration_mins, recovery_template 
-        FROM alert_rules 
+        SELECT id, host_id, port, direction, alert_threshold_mbps, alert_duration_mins, alert_template,
+               recovery_threshold_mbps, recovery_duration_mins, recovery_template, alert_cap
+        FROM alert_rules
         WHERE enabled = 1`)
-
 	if err != nil {
 		return
 	}
 	defer rows.Close()
 
+	now := time.Now()
 	for rows.Next() {
 		var ruleID, hostID int
-		var portsJSON, direction, alertTpl, recovTpl string
-		var alertThresh, recovThresh float64
-		var alertDur, recovDur int
+		var portsJSON, direction string
+		var rule evalRule
 
-		if err := rows.Scan(&ruleID, &hostID, &portsJSON, &direction, &alertThresh, &alertDur, &alertTpl, &recovThresh, &recovDur, &recovTpl); err != nil {
+		if err := rows.Scan(
+			&ruleID, &hostID, &portsJSON, &direction,
+			&rule.alertThresh, &rule.alertDur, &rule.alertTpl,
+			&rule.recovThresh, &rule.recovDur, &rule.recovTpl,
+			&rule.alertCap,
+		); err != nil {
 			continue
 		}
 
-		// Convert JSON string back to []string
 		var ports []string
-		json.Unmarshal([]byte(portsJSON), &ports)
+		_ = json.Unmarshal([]byte(portsJSON), &ports)
 
 		var totalSpeed float64
 		var hostName string
 
-		// Aggregate speeds across configured ports
 		for _, p := range ports {
 			cacheKey := fmt.Sprintf("%d_%s", hostID, p)
 			if val, ok := liveSpeedCache.Load(cacheKey); ok {
@@ -479,42 +480,79 @@ func evaluateAllAlerts(targets []MonitoredTarget) {
 			}
 		}
 
-		if alertTracker[ruleID] == nil {
-			alertTracker[ruleID] = &ruleState{}
-		}
+		alertMu.Lock()
 		state := alertTracker[ruleID]
-
+		if state == nil {
+			state = &ruleState{}
+			alertTracker[ruleID] = state
+		}
 		groupedPortNames := strings.Join(ports, " + ")
+		msg := evaluateRuleState(rule, state, totalSpeed, hostName, groupedPortNames, now)
+		alertMu.Unlock()
 
-		// State machine logic for alerts
-		if !state.isAlerting {
-			if totalSpeed > alertThresh {
-				if state.breachStartTime.IsZero() {
-					state.breachStartTime = time.Now()
-				} else if time.Since(state.breachStartTime).Minutes() >= float64(alertDur) {
-					state.isAlerting = true
-					state.breachStartTime = time.Time{}
-					msg := formatTemplate(alertTpl, hostName, groupedPortNames, totalSpeed)
-					dispatchNotifications(msg, isTgActive, tgToken, tgChatID, isMmActive, mmURL, mmChannel)
-				}
-			} else {
-				state.breachStartTime = time.Time{}
-			}
-		} else {
-			if totalSpeed < recovThresh {
-				if state.recoveryStartTime.IsZero() {
-					state.recoveryStartTime = time.Now()
-				} else if time.Since(state.recoveryStartTime).Minutes() >= float64(recovDur) {
-					state.isAlerting = false
-					state.recoveryStartTime = time.Time{}
-					msg := formatTemplate(recovTpl, hostName, groupedPortNames, totalSpeed)
-					dispatchNotifications(msg, isTgActive, tgToken, tgChatID, isMmActive, mmURL, mmChannel)
-				}
-			} else {
-				state.recoveryStartTime = time.Time{}
-			}
+		if msg != "" {
+			notify.Dispatch(msg)
 		}
 	}
+}
+
+func evaluateRuleState(rule evalRule, state *ruleState, totalSpeed float64, hostName, groupedPortNames string, now time.Time) string {
+	if !state.isAlerting {
+		if totalSpeed > rule.alertThresh {
+			if state.breachStartTime.IsZero() {
+				state.breachStartTime = now
+				if rule.alertDur > 0 {
+					return ""
+				}
+			}
+			if now.Sub(state.breachStartTime).Minutes() >= float64(rule.alertDur) {
+				state.isAlerting = true
+				state.breachStartTime = time.Time{}
+				state.alertsSent = 1
+				state.lastAlertAt = now
+				return formatTemplate(rule.alertTpl, hostName, groupedPortNames, totalSpeed) +
+					notify.FormatCapSuffix(state.alertsSent, rule.alertCap)
+			}
+		} else {
+			state.breachStartTime = time.Time{}
+		}
+		return ""
+	}
+
+	// Currently alerting: check recovery first
+	if totalSpeed < rule.recovThresh {
+		if state.recoveryStartTime.IsZero() {
+			state.recoveryStartTime = now
+			if rule.recovDur > 0 {
+				return ""
+			}
+		}
+		if now.Sub(state.recoveryStartTime).Minutes() >= float64(rule.recovDur) {
+			state.isAlerting = false
+			state.recoveryStartTime = time.Time{}
+			state.alertsSent = 0
+			state.lastAlertAt = time.Time{}
+			return formatTemplate(rule.recovTpl, hostName, groupedPortNames, totalSpeed)
+		}
+		return ""
+	}
+
+	state.recoveryStartTime = time.Time{}
+
+	// Still breaching while alerting: repeat up to alertCap (0 = unlimited)
+	if totalSpeed > rule.alertThresh && (rule.alertCap == 0 || state.alertsSent < rule.alertCap) {
+		repeatMins := rule.alertDur
+		if repeatMins < 1 {
+			repeatMins = 1
+		}
+		if now.Sub(state.lastAlertAt) >= time.Duration(repeatMins)*time.Minute {
+			state.alertsSent++
+			state.lastAlertAt = now
+			return formatTemplate(rule.alertTpl, hostName, groupedPortNames, totalSpeed) +
+				notify.FormatCapSuffix(state.alertsSent, rule.alertCap)
+		}
+	}
+	return ""
 }
 
 func formatTemplate(tpl, device, port string, speed float64) string {
@@ -522,35 +560,4 @@ func formatTemplate(tpl, device, port string, speed float64) string {
 	msg = strings.ReplaceAll(msg, "[PORT]", port)
 	msg = strings.ReplaceAll(msg, "[SPEED]", fmt.Sprintf("%.2f", speed))
 	return msg
-}
-
-func dispatchNotifications(msg string, isTgActive bool, tgToken, tgChatID string, isMmActive bool, mmURL, mmChannel string) {
-	if isTgActive {
-		go sendTelegramNotification(tgToken, tgChatID, msg)
-	}
-	if isMmActive {
-		go sendMattermostNotification(mmURL, mmChannel, msg)
-	}
-}
-
-func sendTelegramNotification(token, chatID, text string) {
-	url := fmt.Sprintf("https://api.telegram.org/bot%s/sendMessage", token)
-	payload := map[string]string{
-		"chat_id":    chatID,
-		"text":       text,
-		"parse_mode": "Markdown",
-	}
-	body, _ := json.Marshal(payload)
-	http.Post(url, "application/json", bytes.NewBuffer(body))
-}
-
-func sendMattermostNotification(webhookURL, channel, text string) {
-	payload := map[string]string{
-		"text": text,
-	}
-	if channel != "" {
-		payload["channel"] = channel
-	}
-	body, _ := json.Marshal(payload)
-	http.Post(webhookURL, "application/json", bytes.NewBuffer(body))
 }

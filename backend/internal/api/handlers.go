@@ -1,9 +1,7 @@
 package api
 
 import (
-	"crypto/rand"
 	"database/sql"
-	"encoding/hex"
 	"fmt"
 	"log"
 	"net/http"
@@ -38,6 +36,7 @@ func SetupRouter() *gin.Engine {
 	apiGroup := r.Group("/api")
 	{
 		apiGroup.POST("/auth/login", LoginHandler)
+		apiGroup.POST("/auth/verify-2fa", VerifyTwoFactorLogin)
 		apiGroup.GET("/auth/check", CheckAuthHandler)
 		// Tool 5 SSE live tail validates Bearer header or ?token= query param internally
 		apiGroup.GET("/logs/stream", StreamRouterLogs)
@@ -81,15 +80,26 @@ func SetupRouter() *gin.Engine {
 		protected.POST("/settings/database", SaveDatabaseSettings)
 		protected.POST("/settings/database/purge", PurgeMetrics)
 
-		// NEW: User Management Routes
+		// User Management & 2FA Routes
+		protected.GET("/auth/2fa/status", GetTwoFactorStatus)
+		protected.POST("/auth/2fa/setup", SetupTwoFactor)
+		protected.POST("/auth/2fa/enable", EnableTwoFactor)
+		protected.POST("/auth/2fa/disable", DisableTwoFactor)
+		protected.POST("/auth/2fa/backup-codes", RegenerateBackupCodes)
 		protected.GET("/users", GetUsers)
 		protected.POST("/users", CreateUser)
 		protected.PUT("/users/:id", UpdateUser)
 		protected.DELETE("/users/:id", DeleteUser)
+		protected.POST("/users/:id/reset-2fa", AdminResetUserTwoFactor)
 
-		// NEW: Dashboard Configuration Routes
+		// Dashboard Configuration Routes (legacy + multi-dashboard)
 		protected.GET("/dashboard", GetDashboardConfig)
 		protected.PUT("/dashboard", SaveDashboardConfig)
+		protected.GET("/dashboards", GetDashboards)
+		protected.POST("/dashboards", CreateDashboard)
+		protected.PUT("/dashboards/:id", UpdateDashboard)
+		protected.DELETE("/dashboards/:id", DeleteDashboard)
+		protected.POST("/dashboards/:id/primary", SetPrimaryDashboard)
 
 		// Tool 2: Device Monitor (groups, ping & docker containers)
 		protected.GET("/pingmon/groups", GetPingGroups)
@@ -228,8 +238,9 @@ func LoginHandler(c *gin.Context) {
 	var userID int
 	var passwordHash string
 	var role string
+	var totpEnabled int
 
-	err := db.DB.QueryRow("SELECT id, password_hash, role FROM users WHERE username = ?", req.Username).Scan(&userID, &passwordHash, &role)
+	err := db.DB.QueryRow("SELECT id, password_hash, role, totp_enabled FROM users WHERE username = ?", req.Username).Scan(&userID, &passwordHash, &role, &totpEnabled)
 	if err != nil {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid username or password"})
 		return
@@ -241,30 +252,33 @@ func LoginHandler(c *gin.Context) {
 		return
 	}
 
-	// Generate secure session identifier string
-	randBytes := make([]byte, 24)
-	rand.Read(randBytes)
-	token := hex.EncodeToString(randBytes)
+	// If user has TOTP 2FA enabled, issue a short-lived challenge token instead of a session
+	if totpEnabled == 1 {
+		challengeToken, err := createTwoFactorChallenge(userID)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create 2FA verification challenge"})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{
+			"requires_2fa":    true,
+			"challenge_token": challengeToken,
+			"username":        req.Username,
+		})
+		return
+	}
 
-	// Set session life (e.g., 7 Days session permanence)
-	expiration := time.Now().UTC().Add(7 * 24 * time.Hour)
-
-	_, err = db.DB.Exec("INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)", token, userID, expiration)
+	token, err := createSessionForUser(userID, req.Username, role)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed creating an active session mapping"})
 		return
 	}
 
-	db.CacheSession(token, db.CachedSession{
-		UserID:   userID,
-		Username: req.Username,
-		Role:     role,
-	}, 2*time.Minute)
-
 	c.JSON(http.StatusOK, gin.H{
 		"token":    token,
+		"user_id":  userID,
 		"username": req.Username,
 		"role":     role,
+		"is_sudo":  isSudoAccount(userID, req.Username, role),
 	})
 }
 
@@ -279,7 +293,13 @@ func CheckAuthHandler(c *gin.Context) {
 	token := strings.TrimPrefix(authHeader, "Bearer ")
 
 	if cached, ok := db.GetCachedSession(token); ok {
-		c.JSON(http.StatusOK, gin.H{"authenticated": true, "username": cached.Username, "role": cached.Role})
+		c.JSON(http.StatusOK, gin.H{
+			"authenticated": true,
+			"user_id":       cached.UserID,
+			"username":      cached.Username,
+			"role":          cached.Role,
+			"is_sudo":       isSudoAccount(cached.UserID, cached.Username, cached.Role),
+		})
 		return
 	}
 
@@ -301,7 +321,13 @@ func CheckAuthHandler(c *gin.Context) {
 		Role:     role,
 	}, 2*time.Minute)
 
-	c.JSON(http.StatusOK, gin.H{"authenticated": true, "username": username, "role": role})
+	c.JSON(http.StatusOK, gin.H{
+		"authenticated": true,
+		"user_id":       userID,
+		"username":      username,
+		"role":          role,
+		"is_sudo":       isSudoAccount(userID, username, role),
+	})
 }
 
 // ==============================================================================
@@ -309,7 +335,7 @@ func CheckAuthHandler(c *gin.Context) {
 // ==============================================================================
 
 func GetUsers(c *gin.Context) {
-	rows, err := db.DB.Query("SELECT id, username, role FROM users")
+	rows, err := db.DB.Query("SELECT id, username, role, totp_enabled FROM users ORDER BY id ASC")
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch users"})
 		return
@@ -318,13 +344,14 @@ func GetUsers(c *gin.Context) {
 
 	var users []map[string]interface{}
 	for rows.Next() {
-		var id int
+		var id, totpEnabled int
 		var username, role string
-		if err := rows.Scan(&id, &username, &role); err == nil {
+		if err := rows.Scan(&id, &username, &role, &totpEnabled); err == nil {
 			users = append(users, map[string]interface{}{
-				"id":       id,
-				"username": username,
-				"role":     role,
+				"id":           id,
+				"username":     username,
+				"role":         role,
+				"totp_enabled": totpEnabled == 1,
 			})
 		}
 	}
@@ -1174,51 +1201,4 @@ func PurgeMetrics(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"message": "Database history cleaned and optimized successfully"})
 }
 
-// ==============================================================================
-// DASHBOARD CONFIGURATION HANDLERS
-// ==============================================================================
-
-func GetDashboardConfig(c *gin.Context) {
-	userID := c.GetInt("userID")
-	var configJSON string
-
-	err := db.DB.QueryRow("SELECT config_json FROM user_dashboards WHERE user_id = ?", userID).Scan(&configJSON)
-	if err != nil {
-		if err == sql.ErrNoRows {
-			// User has no saved config yet, return an empty response
-			c.JSON(http.StatusOK, gin.H{"config": ""})
-			return
-		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch dashboard config"})
-		return
-	}
-
-	c.JSON(http.StatusOK, gin.H{"config": configJSON})
-}
-
-func SaveDashboardConfig(c *gin.Context) {
-	userID := c.GetInt("userID")
-
-	var req struct {
-		Config string `json:"config" binding:"required"`
-	}
-
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid payload"})
-		return
-	}
-
-	// Upsert: Insert if new, Update if exists
-	stmt := `
-		INSERT INTO user_dashboards (user_id, config_json) 
-		VALUES (?, ?) 
-		ON CONFLICT(user_id) DO UPDATE SET config_json=excluded.config_json`
-
-	_, err := db.DB.Exec(stmt, userID, req.Config)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to save dashboard config"})
-		return
-	}
-
-	c.JSON(http.StatusOK, gin.H{"message": "Dashboard config saved successfully"})
-}
+// Dashboard configuration handlers live in dashboards.go

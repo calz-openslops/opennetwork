@@ -274,8 +274,28 @@ func createTables() {
 				id BIGSERIAL PRIMARY KEY,
 				username TEXT UNIQUE NOT NULL,
 				password_hash TEXT NOT NULL,
-				role TEXT NOT NULL
+				role TEXT NOT NULL,
+				totp_secret TEXT NOT NULL DEFAULT '',
+				totp_pending_secret TEXT NOT NULL DEFAULT '',
+				totp_enabled INTEGER NOT NULL DEFAULT 0
 			);`},
+		{"user_backup_codes", `
+			CREATE TABLE IF NOT EXISTS user_backup_codes (
+				id BIGSERIAL PRIMARY KEY,
+				user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+				code_hash TEXT NOT NULL,
+				used INTEGER NOT NULL DEFAULT 0,
+				created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+			);
+			CREATE INDEX IF NOT EXISTS idx_user_backup_codes_user ON user_backup_codes(user_id);`},
+		{"two_factor_challenges", `
+			CREATE TABLE IF NOT EXISTS two_factor_challenges (
+				token TEXT PRIMARY KEY,
+				user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+				attempts INTEGER NOT NULL DEFAULT 0,
+				expires_at TIMESTAMPTZ NOT NULL
+			);
+			CREATE INDEX IF NOT EXISTS idx_2fa_challenges_expires ON two_factor_challenges(expires_at);`},
 		{"sessions", `
 			CREATE TABLE IF NOT EXISTS sessions (
 				token TEXT PRIMARY KEY,
@@ -337,12 +357,30 @@ func createTables() {
 				recovery_threshold_mbps DOUBLE PRECISION NOT NULL,
 				recovery_duration_mins INTEGER NOT NULL,
 				recovery_template TEXT,
+				alert_cap INTEGER NOT NULL DEFAULT 1,
 				enabled INTEGER NOT NULL DEFAULT 1
 			);`},
 		{"user_dashboards", `
 			CREATE TABLE IF NOT EXISTS user_dashboards (
 				user_id BIGINT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
 				config_json TEXT
+			);`},
+		{"dashboards", `
+			CREATE TABLE IF NOT EXISTS dashboards (
+				id BIGSERIAL PRIMARY KEY,
+				owner_user_id BIGINT REFERENCES users(id) ON DELETE CASCADE,
+				name TEXT NOT NULL,
+				config_json TEXT NOT NULL DEFAULT '{}',
+				is_default INTEGER NOT NULL DEFAULT 0,
+				created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+				updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+			);
+			CREATE INDEX IF NOT EXISTS idx_dashboards_owner ON dashboards(owner_user_id);
+			CREATE UNIQUE INDEX IF NOT EXISTS idx_dashboards_single_default ON dashboards(is_default) WHERE is_default = 1;`},
+		{"user_dashboard_prefs", `
+			CREATE TABLE IF NOT EXISTS user_dashboard_prefs (
+				user_id BIGINT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+				primary_dashboard_id BIGINT REFERENCES dashboards(id) ON DELETE SET NULL
 			);`},
 		{"ping_groups", `
 			CREATE TABLE IF NOT EXISTS ping_groups (
@@ -351,6 +389,8 @@ func createTables() {
 				description TEXT NOT NULL DEFAULT '',
 				color TEXT NOT NULL DEFAULT '#10b981',
 				alert_mode TEXT NOT NULL DEFAULT 'individual',
+				alert_cap INTEGER NOT NULL DEFAULT 1,
+				alerts_sent INTEGER NOT NULL DEFAULT 0,
 				in_outage INTEGER NOT NULL DEFAULT 0,
 				outage_since TEXT NOT NULL DEFAULT '',
 				sort_order INTEGER NOT NULL DEFAULT 0,
@@ -369,6 +409,7 @@ func createTables() {
 				retries INTEGER NOT NULL DEFAULT 1,
 				timeout_sec INTEGER NOT NULL DEFAULT 2,
 				notify INTEGER NOT NULL DEFAULT 1,
+				alert_cap INTEGER NOT NULL DEFAULT 1,
 				enabled INTEGER NOT NULL DEFAULT 1,
 				created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 			);
@@ -425,6 +466,7 @@ func createTables() {
 				loss_threshold_pct DOUBLE PRECISION NOT NULL DEFAULT 0,
 				jitter_threshold_ms DOUBLE PRECISION NOT NULL DEFAULT 0,
 				consecutive_breaches INTEGER NOT NULL DEFAULT 2,
+				alert_cap INTEGER NOT NULL DEFAULT 1,
 				enabled INTEGER NOT NULL DEFAULT 1,
 				created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 			);`},
@@ -576,6 +618,14 @@ func ensureAdditiveMigrations() {
 		`ALTER TABLE perf_targets ADD COLUMN IF NOT EXISTS loss_threshold_pct DOUBLE PRECISION NOT NULL DEFAULT 0`,
 		`ALTER TABLE perf_targets ADD COLUMN IF NOT EXISTS jitter_threshold_ms DOUBLE PRECISION NOT NULL DEFAULT 0`,
 		`ALTER TABLE perf_targets ADD COLUMN IF NOT EXISTS consecutive_breaches INTEGER NOT NULL DEFAULT 2`,
+		`ALTER TABLE alert_rules ADD COLUMN IF NOT EXISTS alert_cap INTEGER NOT NULL DEFAULT 1`,
+		`ALTER TABLE ping_monitors ADD COLUMN IF NOT EXISTS alert_cap INTEGER NOT NULL DEFAULT 1`,
+		`ALTER TABLE ping_groups ADD COLUMN IF NOT EXISTS alert_cap INTEGER NOT NULL DEFAULT 1`,
+		`ALTER TABLE ping_groups ADD COLUMN IF NOT EXISTS alerts_sent INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE perf_targets ADD COLUMN IF NOT EXISTS alert_cap INTEGER NOT NULL DEFAULT 1`,
+		`ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_secret TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_pending_secret TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_enabled INTEGER NOT NULL DEFAULT 0`,
 	}
 	for _, stmt := range alterStmts {
 		if _, err := DB.Exec(stmt); err != nil {

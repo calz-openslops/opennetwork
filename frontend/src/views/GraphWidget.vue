@@ -1,45 +1,72 @@
 <template>
   <div
-    :class="[
-      'bg-on-surface border border-on-border rounded-2xl p-6 shadow-md relative overflow-hidden group h-full transition-all duration-300 ease-in-out',
-      isExpanded ? 'col-span-1 lg:col-span-full' : 'col-span-1'
-    ]"
+    class="@container bg-on-surface border border-on-border rounded-2xl p-4 sm:p-5 shadow-md relative overflow-hidden group h-full w-full flex flex-col transition-shadow duration-200"
   >
     <div class="absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-on-primary via-on-accent to-on-secondary opacity-70 pointer-events-none"></div>
 
-    <div class="flex flex-col 2xl:flex-row justify-between items-start 2xl:items-center mb-6 gap-4 border-b border-on-border-subtle pb-4 relative z-10">
-      <div class="flex items-center gap-3 w-full 2xl:w-auto">
-        <div class="p-2 bg-on-primary/15 rounded-lg border border-on-primary/35 text-on-primary-text">
-          <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+    <!-- Header bar (acts as drag handle when editable) -->
+    <div
+      :class="[
+        'widget-drag-handle flex flex-col @2xl:flex-row justify-between items-start @2xl:items-center mb-4 gap-3 border-b border-on-border-subtle pb-3.5 relative z-10 shrink-0',
+        !readOnly ? 'cursor-grab active:cursor-grabbing select-none' : ''
+      ]"
+    >
+      <div class="flex items-center gap-2.5 w-full @2xl:w-auto min-w-0">
+        <!-- Drag Grip Indicator (editable mode only) -->
+        <div
+          v-if="!readOnly"
+          class="p-1 -ml-1 rounded text-on-subtle hover:text-on-text transition shrink-0"
+          title="Drag to move widget"
+        >
+          <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" viewBox="0 0 20 20" fill="currentColor">
+            <circle cx="7" cy="4" r="1.5" />
+            <circle cx="13" cy="4" r="1.5" />
+            <circle cx="7" cy="10" r="1.5" />
+            <circle cx="13" cy="10" r="1.5" />
+            <circle cx="7" cy="16" r="1.5" />
+            <circle cx="13" cy="16" r="1.5" />
+          </svg>
+        </div>
+
+        <div class="p-2 bg-on-primary/15 rounded-lg border border-on-primary/35 text-on-primary-text shrink-0">
+          <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 9l3 3-3 3m5 0h3M5 20h14a2 2 0 002-2V6a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
           </svg>
         </div>
-        <div class="flex flex-col w-full">
-          <label class="text-sm font-bold uppercase text-on-subtle tracking-wider mb-0.5">Select Interface Graph</label>
-          <div class="relative flex items-center w-full max-w-[320px]">
+
+        <div class="flex flex-col min-w-0 flex-1">
+          <label class="text-[11px] font-bold uppercase text-on-subtle tracking-wider mb-0.5">
+            {{ readOnly ? 'Interface Graph' : 'Select Interface Graph' }}
+          </label>
+          <div v-if="readOnly" class="flex items-center gap-1.5 min-w-0">
+            <span class="text-on-text font-bold text-sm sm:text-base truncate" :title="selectedInterfaceLabel">
+              {{ selectedInterfaceLabel }}
+            </span>
+          </div>
+          <div v-else class="relative flex items-center w-full max-w-[300px]">
             <select
               v-model="selectedGraphPort"
               @change="fetchGraphData(false)"
-              class="bg-transparent text-on-text font-bold text-base focus:outline-none cursor-pointer appearance-none w-full pr-6 truncate"
+              class="bg-transparent text-on-text font-bold text-sm sm:text-base focus:outline-none cursor-pointer appearance-none w-full pr-6 truncate"
             >
               <option v-if="!monitoredInterfaces || monitoredInterfaces.length === 0" value="null" disabled>No active interfaces</option>
               <option v-for="iface in monitoredInterfaces" :key="iface.id" :value="iface.id" class="bg-on-surface text-on-text">
                 ({{ iface.hostName }}) {{ iface.name }}
               </option>
             </select>
-            <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5 text-on-muted absolute right-0 pointer-events-none" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 text-on-muted absolute right-0 pointer-events-none" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" />
             </svg>
           </div>
         </div>
       </div>
 
-      <div class="flex flex-wrap items-center gap-2.5 w-full 2xl:w-auto justify-end">
-        <div class="flex items-center gap-1 bg-on-elevated p-1 rounded-lg border border-on-border-subtle overflow-x-auto">
+      <div class="flex flex-wrap items-center gap-2 w-full @2xl:w-auto justify-end">
+        <div class="flex items-center gap-0.5 bg-on-elevated p-1 rounded-lg border border-on-border-subtle overflow-x-auto max-w-full">
           <button
             @click="selectLiveMode"
             :class="[
-              'px-2.5 py-1 rounded-md text-sm font-bold uppercase transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap',
+              'px-2 py-1 rounded-md text-xs font-bold uppercase transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap',
               selectedDuration === 'live'
                 ? 'bg-on-accent text-on-accent-fg shadow-sm'
                 : 'text-on-accent-text hover:bg-on-hover'
@@ -67,7 +94,7 @@
             :key="dur"
             @click="selectPresetDuration(dur)"
             :class="[
-              'px-2 py-1 rounded-md text-sm font-bold uppercase transition-all cursor-pointer whitespace-nowrap',
+              'px-1.5 py-1 rounded-md text-xs font-bold uppercase transition-all cursor-pointer whitespace-nowrap',
               selectedDuration === dur ? 'bg-on-primary text-on-primary-fg shadow-sm' : 'text-on-muted hover:text-on-text hover:bg-on-hover'
             ]"
           >
@@ -76,7 +103,7 @@
           <button
             @click="selectCustomDuration"
             :class="[
-              'px-2 py-1 rounded-md text-sm font-bold transition-all flex items-center gap-1 cursor-pointer whitespace-nowrap',
+              'px-1.5 py-1 rounded-md text-xs font-bold transition-all flex items-center gap-1 cursor-pointer whitespace-nowrap',
               selectedDuration === 'custom' ? 'bg-on-primary text-on-primary-fg shadow-sm' : 'text-on-muted hover:text-on-text hover:bg-on-hover'
             ]"
           >
@@ -107,7 +134,7 @@
           </button>
           <select
             v-model.number="refreshIntervalSec"
-            class="bg-transparent text-on-text text-xs font-bold px-2 py-1.5 focus:outline-none cursor-pointer"
+            class="bg-transparent text-on-text text-xs font-bold px-1.5 py-1.5 focus:outline-none cursor-pointer"
             aria-label="Graph update interval"
           >
             <option :value="5" class="bg-on-surface text-on-text">5s</option>
@@ -120,12 +147,15 @@
           </select>
         </div>
 
+        <!-- Quick Full-Width / Restore Width Toggle (editable mode) -->
         <button
-          @click="toggleSize"
-          class="p-2 bg-on-elevated hover:bg-on-hover border border-on-border rounded-lg text-on-muted hover:text-on-text transition cursor-pointer flex items-center justify-center shrink-0"
-          :title="isExpanded ? 'Shrink Widget' : 'Expand Full Width'"
+          v-if="!readOnly"
+          type="button"
+          @click="$emit('toggle-expand')"
+          class="p-1.5 bg-on-elevated hover:bg-on-hover border border-on-border rounded-lg text-on-muted hover:text-on-text transition cursor-pointer flex items-center justify-center shrink-0"
+          :title="isFullWidth ? 'Restore Widget Width' : 'Expand Full Width'"
         >
-          <svg v-if="!isExpanded" xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+          <svg v-if="!isFullWidth" xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 8V4m0 0h4M4 4l5 5m11-1V4m0 0h-4m4 0l-5 5M4 16v4m0 0h4m-4 0l5-5m11 5l-5-5m5 5v-4m0 4h-4" />
           </svg>
           <svg v-else xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -133,10 +163,10 @@
           </svg>
         </button>
 
-        <div v-if="canDelete" class="relative">
+        <div v-if="canDelete && !readOnly" class="relative">
           <button
             @click="showDeleteDropdown = !showDeleteDropdown"
-            class="p-2 bg-red-500/10 hover:bg-red-500/20 border border-red-500/25 rounded-lg text-red-500 transition cursor-pointer flex items-center justify-center shrink-0"
+            class="p-1.5 bg-red-500/10 hover:bg-red-500/20 border border-red-500/25 rounded-lg text-red-500 transition cursor-pointer flex items-center justify-center shrink-0"
             title="Remove Graph"
           >
             <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -154,20 +184,20 @@
       </div>
     </div>
 
-    <div v-if="selectedDuration === 'custom'" class="flex flex-wrap items-end gap-4 mb-5 bg-on-elevated p-4 rounded-xl border border-on-border-subtle relative z-10">
+    <div v-if="selectedDuration === 'custom'" class="flex flex-wrap items-end gap-3 mb-3.5 bg-on-elevated p-3 rounded-xl border border-on-border-subtle relative z-10 shrink-0">
       <div>
-        <label class="block text-sm font-bold uppercase text-on-subtle tracking-wider mb-1">Start Date/Time</label>
-        <input type="datetime-local" v-model="startDateTime" class="bg-on-input text-on-text text-sm border border-on-border rounded-lg px-3 py-2 focus:outline-none focus:border-on-primary" />
+        <label class="block text-xs font-bold uppercase text-on-subtle tracking-wider mb-1">Start Date/Time</label>
+        <input type="datetime-local" v-model="startDateTime" class="bg-on-input text-on-text text-xs sm:text-sm border border-on-border rounded-lg px-2.5 py-1.5 focus:outline-none focus:border-on-primary" />
       </div>
       <div>
-        <label class="block text-sm font-bold uppercase text-on-subtle tracking-wider mb-1">End Date/Time</label>
-        <input type="datetime-local" v-model="endDateTime" class="bg-on-input text-on-text text-sm border border-on-border rounded-lg px-3 py-2 focus:outline-none focus:border-on-primary" />
+        <label class="block text-xs font-bold uppercase text-on-subtle tracking-wider mb-1">End Date/Time</label>
+        <input type="datetime-local" v-model="endDateTime" class="bg-on-input text-on-text text-xs sm:text-sm border border-on-border rounded-lg px-2.5 py-1.5 focus:outline-none focus:border-on-primary" />
       </div>
-      <p v-if="customRangeError" class="text-xs font-semibold text-red-500 pb-2">{{ customRangeError }}</p>
+      <p v-if="customRangeError" class="text-xs font-semibold text-red-500 pb-1.5">{{ customRangeError }}</p>
     </div>
 
     <!-- Active Zabbix-style exact time window bar -->
-    <div v-if="windowRangeLabel" class="flex flex-wrap items-center justify-between gap-2 mb-4 px-3 py-1.5 rounded-lg bg-on-elevated/60 border border-on-border-subtle text-xs text-on-muted relative z-10">
+    <div v-if="windowRangeLabel" class="flex flex-wrap items-center justify-between gap-2 mb-3.5 px-3 py-1.5 rounded-lg bg-on-elevated/60 border border-on-border-subtle text-xs text-on-muted relative z-10 shrink-0">
       <div class="flex items-center gap-2 min-w-0">
         <span
           v-if="selectedDuration === 'live'"
@@ -182,70 +212,72 @@
         <span class="font-mono text-on-text truncate">{{ windowRangeLabel }}</span>
       </div>
       <div class="flex items-center gap-2 shrink-0 text-[11px]">
-        <span v-if="lastUpdatedLabel" class="text-on-subtle tabular-nums">{{ lastUpdatedLabel }}</span>
+        <span v-if="lastUpdatedLabel" class="text-on-subtle tabular-nums hidden @md:inline">{{ lastUpdatedLabel }}</span>
         <span class="px-1.5 py-0.5 rounded bg-on-surface border border-on-border-subtle font-semibold text-on-subtle">{{ bucketLabel }}</span>
         <span class="text-on-subtle tabular-nums">{{ sampleCount }} {{ sampleCount === 1 ? 'sample' : 'samples' }}</span>
       </div>
     </div>
 
-    <div class="flex flex-col lg:flex-row justify-between items-stretch mb-6 relative z-10 gap-4">
-      <div class="flex-1 flex justify-between items-center bg-on-elevated p-4 rounded-xl border border-on-border-subtle">
-        <div>
-          <div class="flex items-center gap-1.5 text-sm font-bold uppercase mb-1 tracking-wider text-on-text">
-            <span class="w-2 h-2 rounded-full bg-on-accent"></span>
-            Download (Current)
+    <!-- Download / Upload Stats (container-responsive so narrow widgets stay crisp) -->
+    <div class="flex flex-col @lg:flex-row justify-between items-stretch mb-4 relative z-10 gap-3 shrink-0">
+      <div class="flex-1 flex justify-between items-center bg-on-elevated px-3.5 py-3 rounded-xl border border-on-border-subtle gap-2 min-w-0">
+        <div class="min-w-0">
+          <div class="flex items-center gap-1.5 text-xs font-bold uppercase mb-0.5 tracking-wider text-on-text">
+            <span class="w-2 h-2 rounded-full bg-on-accent shrink-0"></span>
+            <span class="truncate">Download</span>
           </div>
-          <div class="text-2xl font-bold text-on-text tracking-tight tabular-nums">
-            {{ currentDownload.toFixed(2) }} <span class="text-sm font-normal text-on-subtle uppercase">Mbps</span>
+          <div class="text-lg @md:text-xl font-bold text-on-text tracking-tight tabular-nums whitespace-nowrap">
+            {{ currentDownload.toFixed(2) }} <span class="text-xs font-normal text-on-subtle uppercase">Mbps</span>
           </div>
         </div>
-        <div class="flex gap-4 text-right">
+        <div class="flex gap-3 text-right shrink-0">
           <div>
-            <div class="text-on-subtle text-sm font-bold uppercase mb-1">Max</div>
-            <div class="text-sm tabular-nums text-on-text font-bold">{{ maxDownload.toFixed(2) }}</div>
+            <div class="text-on-subtle text-[11px] font-bold uppercase mb-0.5">Max</div>
+            <div class="text-xs @md:text-sm tabular-nums text-on-text font-bold">{{ maxDownload.toFixed(2) }}</div>
           </div>
           <div>
-            <div class="text-on-subtle text-sm font-bold uppercase mb-1">Avg</div>
-            <div class="text-sm tabular-nums text-on-text font-bold">{{ avgDownload.toFixed(2) }}</div>
+            <div class="text-on-subtle text-[11px] font-bold uppercase mb-0.5">Avg</div>
+            <div class="text-xs @md:text-sm tabular-nums text-on-text font-bold">{{ avgDownload.toFixed(2) }}</div>
           </div>
-          <div>
-            <div class="text-on-subtle text-sm font-bold uppercase mb-1">Min</div>
-            <div class="text-sm tabular-nums text-on-text font-bold">{{ minDownload.toFixed(2) }}</div>
+          <div class="hidden @sm:block">
+            <div class="text-on-subtle text-[11px] font-bold uppercase mb-0.5">Min</div>
+            <div class="text-xs @md:text-sm tabular-nums text-on-text font-bold">{{ minDownload.toFixed(2) }}</div>
           </div>
         </div>
       </div>
 
-      <div class="flex-1 flex justify-between items-center bg-on-elevated p-4 rounded-xl border border-on-border-subtle">
-        <div>
-          <div class="flex items-center gap-1.5 text-sm font-bold uppercase mb-1 tracking-wider text-on-text">
-            <span class="w-2 h-2 rounded-full bg-on-secondary"></span>
-            Upload (Current)
+      <div class="flex-1 flex justify-between items-center bg-on-elevated px-3.5 py-3 rounded-xl border border-on-border-subtle gap-2 min-w-0">
+        <div class="min-w-0">
+          <div class="flex items-center gap-1.5 text-xs font-bold uppercase mb-0.5 tracking-wider text-on-text">
+            <span class="w-2 h-2 rounded-full bg-on-secondary shrink-0"></span>
+            <span class="truncate">Upload</span>
           </div>
-          <div class="text-2xl font-bold text-on-text tracking-tight tabular-nums">
-            {{ currentUpload.toFixed(2) }} <span class="text-sm font-normal text-on-subtle uppercase">Mbps</span>
+          <div class="text-lg @md:text-xl font-bold text-on-text tracking-tight tabular-nums whitespace-nowrap">
+            {{ currentUpload.toFixed(2) }} <span class="text-xs font-normal text-on-subtle uppercase">Mbps</span>
           </div>
         </div>
-        <div class="flex gap-4 text-right">
+        <div class="flex gap-3 text-right shrink-0">
           <div>
-            <div class="text-on-subtle text-sm font-bold uppercase mb-1">Max</div>
-            <div class="text-sm tabular-nums text-on-text font-bold">{{ maxUpload.toFixed(2) }}</div>
+            <div class="text-on-subtle text-[11px] font-bold uppercase mb-0.5">Max</div>
+            <div class="text-xs @md:text-sm tabular-nums text-on-text font-bold">{{ maxUpload.toFixed(2) }}</div>
           </div>
           <div>
-            <div class="text-on-subtle text-sm font-bold uppercase mb-1">Avg</div>
-            <div class="text-sm tabular-nums text-on-text font-bold">{{ avgUpload.toFixed(2) }}</div>
+            <div class="text-on-subtle text-[11px] font-bold uppercase mb-0.5">Avg</div>
+            <div class="text-xs @md:text-sm tabular-nums text-on-text font-bold">{{ avgUpload.toFixed(2) }}</div>
           </div>
-          <div>
-            <div class="text-on-subtle text-sm font-bold uppercase mb-1">Min</div>
-            <div class="text-sm tabular-nums text-on-text font-bold">{{ minUpload.toFixed(2) }}</div>
+          <div class="hidden @sm:block">
+            <div class="text-on-subtle text-[11px] font-bold uppercase mb-0.5">Min</div>
+            <div class="text-xs @md:text-sm tabular-nums text-on-text font-bold">{{ minUpload.toFixed(2) }}</div>
           </div>
         </div>
       </div>
     </div>
 
-    <div class="min-h-[300px] relative z-10">
+    <!-- Dynamically sized ApexChart container -->
+    <div ref="chartContainerRef" class="flex-1 min-h-[150px] w-full relative z-10 overflow-hidden">
       <apexchart
         type="area"
-        height="300"
+        :height="chartHeight"
         :options="chartOptions"
         :series="chartSeries"
       />
@@ -261,13 +293,28 @@ const props = defineProps({
   monitoredInterfaces: { type: Array, required: true },
   widgetId: { type: [Number, String], required: true },
   widgetConfig: { type: Object, default: () => ({}) },
-  canDelete: { type: Boolean, default: true }
+  canDelete: { type: Boolean, default: true },
+  readOnly: { type: Boolean, default: false },
+  isFullWidth: { type: Boolean, default: false }
 })
 
-const emit = defineEmits(['remove', 'update-widget-config'])
+const emit = defineEmits(['remove', 'update-widget-config', 'toggle-expand'])
 const { palette } = useTheme()
 
 const showDeleteDropdown = ref(false)
+const chartContainerRef = ref(null)
+const chartHeight = ref(260)
+
+let resizeObserver = null
+let resizeDebounce = null
+
+const updateChartHeight = () => {
+  if (!chartContainerRef.value) return
+  const h = Math.floor(chartContainerRef.value.clientHeight)
+  if (h >= 140 && Math.abs(h - chartHeight.value) >= 4) {
+    chartHeight.value = h
+  }
+}
 
 const confirmDelete = () => {
   showDeleteDropdown.value = false
@@ -276,7 +323,6 @@ const confirmDelete = () => {
 
 const selectedGraphPort = ref(props.widgetConfig.portId || null)
 const selectedDuration = ref(props.widgetConfig.duration || '1h')
-const isExpanded = ref(props.widgetConfig.isExpanded || false)
 const startDateTime = ref(props.widgetConfig.startDateTime || '')
 const endDateTime = ref(props.widgetConfig.endDateTime || '')
 const refreshIntervalSec = ref(
@@ -285,21 +331,24 @@ const refreshIntervalSec = ref(
     : (selectedDuration.value === 'live' ? 5 : 60)
 )
 
-watch([selectedGraphPort, selectedDuration, isExpanded, startDateTime, endDateTime, refreshIntervalSec], () => {
+const selectedInterfaceLabel = computed(() => {
+  const list = props.monitoredInterfaces || []
+  const found = list.find(i => i.id === selectedGraphPort.value)
+  if (found) return `(${found.hostName}) ${found.name}`
+  if (list.length === 0) return 'No active interfaces'
+  return 'Unassigned interface'
+})
+
+watch([selectedGraphPort, selectedDuration, startDateTime, endDateTime, refreshIntervalSec], () => {
+  if (props.readOnly) return
   emit('update-widget-config', {
     portId: selectedGraphPort.value,
     duration: selectedDuration.value,
-    isExpanded: isExpanded.value,
     startDateTime: startDateTime.value,
     endDateTime: endDateTime.value,
     refreshIntervalSec: refreshIntervalSec.value
   })
 })
-
-const toggleSize = () => {
-  isExpanded.value = !isExpanded.value
-  setTimeout(() => window.dispatchEvent(new Event('resize')), 100)
-}
 
 const DURATION_MS = {
   'live': 5 * 60 * 1000,
@@ -343,8 +392,8 @@ const selectCustomDuration = () => {
   selectedDuration.value = 'custom'
 }
 
-const rawSamples = ref([]) // real non-null samples for exact stats
-const downloadPoints = ref([]) // [[tsMs, val|null], ...] for ApexCharts datetime axis
+const rawSamples = ref([])
+const downloadPoints = ref([])
 const uploadPoints = ref([])
 const isolatedMarkers = ref([])
 const windowStartMs = ref(Date.now() - (DURATION_MS[selectedDuration.value] || DURATION_MS['1h']))
@@ -554,10 +603,9 @@ const fetchGraphData = async (forceLivePoll = false) => {
     const data = await response.json()
     if (!Array.isArray(data)) return
 
-    // Gap threshold: break lines whenever polling was absent instead of drawing a fake bridge
     const gapThresholdMs = bucketSeconds.value > 0
       ? bucketSeconds.value * 2.5 * 1000
-      : 150000 // 2.5 minutes for raw polls
+      : 150000
 
     const parsed = []
     for (const item of data) {
@@ -590,7 +638,6 @@ const fetchGraphData = async (forceLivePoll = false) => {
       dl.push([cur.ts, cur.download])
       ul.push([cur.ts, cur.upload])
 
-      // Make single isolated samples visible even when surrounded by gaps
       const isolatedLeft = !prev || gapBefore
       const isolatedRight = !next || (next.ts - cur.ts > gapThresholdMs)
       if (isolatedLeft && isolatedRight) {
@@ -669,10 +716,21 @@ onMounted(() => {
   clockInterval = setInterval(() => {
     nowTick.value = Date.now()
   }, 1000)
+
+  if (chartContainerRef.value && typeof ResizeObserver !== 'undefined') {
+    updateChartHeight()
+    resizeObserver = new ResizeObserver(() => {
+      clearTimeout(resizeDebounce)
+      resizeDebounce = setTimeout(updateChartHeight, 60)
+    })
+    resizeObserver.observe(chartContainerRef.value)
+  }
 })
 
 onUnmounted(() => {
   if (pollingInterval) clearInterval(pollingInterval)
   if (clockInterval) clearInterval(clockInterval)
+  if (resizeObserver) resizeObserver.disconnect()
+  if (resizeDebounce) clearTimeout(resizeDebounce)
 })
 </script>

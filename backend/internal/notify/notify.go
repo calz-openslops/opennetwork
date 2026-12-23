@@ -40,6 +40,21 @@ func setting(key string) string {
 	return val
 }
 
+// FormatCapSuffix returns a concise badge indicating alert count against the configured cap.
+// cap == 0 means unlimited; cap == 1 omits the suffix for single-shot alerts.
+func FormatCapSuffix(sent, cap int) string {
+	if cap > 1 {
+		if sent >= cap {
+			return fmt.Sprintf("\n🔕 Alert %d/%d (cap reached — muted until recovered)", sent, cap)
+		}
+		return fmt.Sprintf("\n🔔 Alert %d/%d", sent, cap)
+	}
+	if cap == 0 && sent > 1 {
+		return fmt.Sprintf("\n🔔 Reminder #%d (no cap)", sent)
+	}
+	return ""
+}
+
 // Dispatch sends msg to every enabled channel asynchronously.
 func Dispatch(msg string) {
 	hookMu.RLock()

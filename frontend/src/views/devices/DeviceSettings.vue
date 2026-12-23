@@ -163,7 +163,7 @@
                   <td class="px-4 py-3.5 hidden sm:table-cell text-xs text-on-muted whitespace-nowrap">
                     every {{ formatInterval(m.interval_sec) }}
                     <span class="block text-[11px] text-on-subtle">
-                      {{ m.notify ? 'Alerts on' : 'Alerts off' }} &middot; {{ m.retries }} {{ m.retries === 1 ? 'retry' : 'retries' }}
+                      {{ m.notify ? `Alerts on (${(m.alert_cap ?? 1) === 0 ? '∞' : `${m.alert_cap ?? 1}×`})` : 'Alerts off' }} &middot; {{ m.retries }} {{ m.retries === 1 ? 'retry' : 'retries' }}
                     </span>
                   </td>
                   <td class="px-4 py-3.5 text-center">
@@ -585,6 +585,48 @@
             </div>
           </div>
 
+          <!-- Alert Cap -->
+          <div
+            class="bg-on-elevated/70 border border-on-border-subtle rounded-xl p-4 space-y-2.5 transition"
+            :class="{ 'opacity-50': !form.notify }"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <label class="block text-xs font-bold uppercase text-on-muted">Alert Cap (Max Offline Alerts Until Recovered)</label>
+                <p class="text-[11px] text-on-subtle mt-0.5">
+                  {{ (form.alert_cap ?? 1) === 0
+                    ? 'Unlimited — resends offline alert on every failed check until back online.'
+                    : (form.alert_cap ?? 1) === 1
+                      ? 'Fires once when offline, then stays silent until back online.'
+                      : `Fires at most ${form.alert_cap} times while offline, then stays silent until back online.` }}
+                </p>
+              </div>
+              <input
+                type="number"
+                min="0"
+                max="100"
+                v-model.number="form.alert_cap"
+                :disabled="!canEdit || !form.notify"
+                class="w-20 bg-on-input border border-on-border rounded-lg p-1.5 text-sm text-on-text text-center font-mono outline-none focus:border-on-primary disabled:opacity-60"
+              />
+            </div>
+            <div class="flex flex-wrap gap-1.5">
+              <button
+                v-for="cap in [1, 2, 3, 5, 0]"
+                :key="cap"
+                type="button"
+                :disabled="!canEdit || !form.notify"
+                @click="form.alert_cap = cap"
+                class="px-2.5 py-1 rounded-md text-xs font-semibold border transition cursor-pointer disabled:opacity-50"
+                :class="(form.alert_cap ?? 1) === cap
+                  ? 'bg-on-primary text-on-primary-fg border-transparent'
+                  : 'bg-on-surface text-on-muted border-on-border-subtle hover:text-on-text'"
+              >
+                {{ cap === 0 ? 'Unlimited' : cap === 1 ? '1× (Once)' : `${cap}×` }}
+              </button>
+            </div>
+          </div>
+
           <!-- Toggles -->
           <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
             <label
@@ -754,6 +796,48 @@
             </div>
           </div>
 
+          <!-- Group Outage Alert Cap (shown when Group Outage Only is selected) -->
+          <div
+            v-if="groupForm.alert_mode === 'outage_only'"
+            class="bg-on-elevated/70 border border-on-border-subtle rounded-xl p-4 space-y-2.5"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <label class="block text-xs font-bold uppercase text-on-muted">Group Outage Alert Cap (Until Recovered)</label>
+                <p class="text-[11px] text-on-subtle mt-0.5">
+                  {{ (groupForm.alert_cap ?? 1) === 0
+                    ? 'Unlimited — resends group outage alerts while all devices stay offline.'
+                    : (groupForm.alert_cap ?? 1) === 1
+                      ? 'Fires once when the whole group goes offline, then stays silent until recovery.'
+                      : `Fires at most ${groupForm.alert_cap} times during a full group outage until recovery.` }}
+                </p>
+              </div>
+              <input
+                type="number"
+                min="0"
+                max="100"
+                v-model.number="groupForm.alert_cap"
+                :disabled="!canEdit"
+                class="w-20 bg-on-input border border-on-border rounded-lg p-1.5 text-sm text-on-text text-center font-mono outline-none focus:border-on-primary disabled:opacity-60"
+              />
+            </div>
+            <div class="flex flex-wrap gap-1.5">
+              <button
+                v-for="cap in [1, 2, 3, 5, 0]"
+                :key="cap"
+                type="button"
+                :disabled="!canEdit"
+                @click="groupForm.alert_cap = cap"
+                class="px-2.5 py-1 rounded-md text-xs font-semibold border transition cursor-pointer disabled:opacity-50"
+                :class="(groupForm.alert_cap ?? 1) === cap
+                  ? 'bg-on-primary text-on-primary-fg border-transparent'
+                  : 'bg-on-surface text-on-muted border-on-border-subtle hover:text-on-text'"
+              >
+                {{ cap === 0 ? 'Unlimited' : cap === 1 ? '1× (Once)' : `${cap}×` }}
+              </button>
+            </div>
+          </div>
+
           <!-- Assign Monitors Checklist -->
           <div class="bg-on-elevated/60 border border-on-border-subtle rounded-xl p-4 space-y-3">
             <div class="flex flex-wrap items-center justify-between gap-2">
@@ -876,7 +960,7 @@ import AppModal from '../../components/AppModal.vue'
 const route = useRoute()
 const router = useRouter()
 const dialog = useDialog()
-const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.1'
+const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.2'
 
 const activeTab = ref('monitors')
 const monitors = ref([])
@@ -952,6 +1036,7 @@ const defaultForm = () => ({
   retries: 1,
   timeout_sec: 2,
   notify: true,
+  alert_cap: 1,
   enabled: true
 })
 
@@ -961,6 +1046,7 @@ const defaultGroupForm = () => ({
   description: '',
   color: '#10b981',
   alert_mode: 'individual',
+  alert_cap: 1,
   sort_order: 0,
   monitor_ids: []
 })
@@ -1059,6 +1145,7 @@ const openEditMonitorModal = (m) => {
     retries: m.retries,
     timeout_sec: m.timeout_sec,
     notify: m.notify,
+    alert_cap: Number.isFinite(Number(m.alert_cap)) ? Number(m.alert_cap) : 1,
     enabled: m.enabled
   }
   discoveredContainers.value = []
@@ -1088,6 +1175,7 @@ const openEditGroupModal = (g) => {
     description: g.description || '',
     color: g.color || '#10b981',
     alert_mode: g.alert_mode || 'individual',
+    alert_cap: Number.isFinite(Number(g.alert_cap)) ? Number(g.alert_cap) : 1,
     sort_order: g.sort_order || 0,
     monitor_ids: monitors.value.filter(m => m.group_id === g.id).map(m => m.id)
   }
@@ -1243,6 +1331,9 @@ const saveMonitor = async () => {
         retries: Number(form.value.retries) || 0,
         timeout_sec: Number(form.value.timeout_sec) || 2,
         notify: Boolean(form.value.notify),
+        alert_cap: Number.isFinite(Number(form.value.alert_cap)) && Number(form.value.alert_cap) >= 0
+          ? Math.min(100, Math.floor(Number(form.value.alert_cap)))
+          : 1,
         enabled: Boolean(form.value.enabled)
       })
     })
@@ -1312,6 +1403,9 @@ const saveGroup = async () => {
         description: groupForm.value.description.trim(),
         color: groupForm.value.color,
         alert_mode: groupForm.value.alert_mode,
+        alert_cap: Number.isFinite(Number(groupForm.value.alert_cap)) && Number(groupForm.value.alert_cap) >= 0
+          ? Math.min(100, Math.floor(Number(groupForm.value.alert_cap)))
+          : 1,
         sort_order: Number(groupForm.value.sort_order) || 0,
         monitor_ids: groupForm.value.monitor_ids
       })

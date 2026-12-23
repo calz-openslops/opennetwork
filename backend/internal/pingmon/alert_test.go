@@ -39,7 +39,7 @@ func TestPingAndDockerOfflineAndRecoveryAlerts(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	m := monitor{ID: 1, Name: "Core Router", Host: "10.0.0.1", MonitorType: TypePing, Retries: 1, Notify: true}
+	m := monitor{ID: 1, Name: "Core Router", Host: "10.0.0.1", MonitorType: TypePing, Retries: 1, Notify: true, AlertCap: 1}
 	st := &monitorState{lastStatus: statusUnknown, lastImportant: statusUnknown, initialized: true}
 	t0 := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
 
@@ -81,8 +81,8 @@ func TestGroupOutagePersistsAcrossRestartAndRecovers(t *testing.T) {
 	_, _ = db.DB.Exec(`INSERT INTO ping_monitors (id, name, host, group_id, retries, notify, enabled) VALUES (1, 'Switch A', '10.1.0.1', 1, 0, 1, 1)`)
 	_, _ = db.DB.Exec(`INSERT INTO ping_monitors (id, name, host, group_id, retries, notify, enabled) VALUES (2, 'Switch B', '10.1.0.2', 1, 0, 1, 1)`)
 
-	m1 := monitor{ID: 1, Name: "Switch A", Host: "10.1.0.1", MonitorType: TypePing, GroupID: sql.NullInt64{Int64: 1, Valid: true}, GroupName: "Branch Office", GroupAlertMode: GroupAlertOutageOnly, Retries: 0, Notify: true}
-	m2 := monitor{ID: 2, Name: "Switch B", Host: "10.1.0.2", MonitorType: TypePing, GroupID: sql.NullInt64{Int64: 1, Valid: true}, GroupName: "Branch Office", GroupAlertMode: GroupAlertOutageOnly, Retries: 0, Notify: true}
+	m1 := monitor{ID: 1, Name: "Switch A", Host: "10.1.0.1", MonitorType: TypePing, GroupID: sql.NullInt64{Int64: 1, Valid: true}, GroupName: "Branch Office", GroupAlertMode: GroupAlertOutageOnly, GroupAlertCap: 1, IntervalSec: 60, Retries: 0, Notify: true, AlertCap: 1}
+	m2 := monitor{ID: 2, Name: "Switch B", Host: "10.1.0.2", MonitorType: TypePing, GroupID: sql.NullInt64{Int64: 1, Valid: true}, GroupName: "Branch Office", GroupAlertMode: GroupAlertOutageOnly, GroupAlertCap: 1, IntervalSec: 60, Retries: 0, Notify: true, AlertCap: 1}
 	st1 := &monitorState{lastStatus: statusUnknown, lastImportant: statusUnknown, initialized: true}
 	st2 := &monitorState{lastStatus: statusUnknown, lastImportant: statusUnknown, initialized: true}
 	t0 := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
@@ -113,5 +113,43 @@ func TestGroupOutagePersistsAcrossRestartAndRecovers(t *testing.T) {
 	processCheckResult(m1, st1, 1.2, "ok", nil, t0.Add(6*time.Minute))
 	if len(*alerts) != 2 || !strings.Contains((*alerts)[1], "Group Outage — RECOVERED") || !strings.Contains((*alerts)[1], "Outage Duration: 4m 0s") {
 		t.Fatalf("expected Group Recovered alert after restart, got %v", *alerts)
+	}
+}
+
+func TestAlertCapLimitsNotificationsUntilRecovery(t *testing.T) {
+	alerts := setupAlertTestDB(t)
+
+	_, err := db.DB.Exec(`INSERT INTO ping_monitors (id, name, host, monitor_type, retries, notify, alert_cap, enabled) VALUES (1, 'Lab Switch', '10.0.0.50', 'ping', 0, 1, 3, 1)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m := monitor{ID: 1, Name: "Lab Switch", Host: "10.0.0.50", MonitorType: TypePing, Retries: 0, Notify: true, AlertCap: 3}
+	st := &monitorState{lastStatus: statusUnknown, lastImportant: statusUnknown, initialized: true}
+	t0 := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+
+	// Initial UP -> 0 alerts
+	processCheckResult(m, st, 2.0, "ok", nil, t0)
+	// 5 consecutive DOWN checks -> must fire exactly 3 times (Alert 1/3, 2/3, 3/3) and then mute!
+	for i := 1; i <= 5; i++ {
+		processCheckResult(m, st, 0, "timeout", errors.New("timeout"), t0.Add(time.Duration(i)*time.Minute))
+	}
+	if len(*alerts) != 3 {
+		t.Fatalf("expected exactly 3 alerts for alert_cap=3 across 5 down checks, got %d: %v", len(*alerts), *alerts)
+	}
+	if !strings.Contains((*alerts)[0], "Alert 1/3") || !strings.Contains((*alerts)[1], "Alert 2/3") || !strings.Contains((*alerts)[2], "Alert 3/3") || !strings.Contains((*alerts)[2], "cap reached") {
+		t.Fatalf("unexpected alert cap formatting: %v", *alerts)
+	}
+
+	// Comes back online -> Recovery alert fires and resets counter
+	processCheckResult(m, st, 1.8, "ok", nil, t0.Add(6*time.Minute))
+	if len(*alerts) != 4 || !strings.Contains((*alerts)[3], "BACK ONLINE") {
+		t.Fatalf("expected BACK ONLINE recovery alert, got %v", *alerts)
+	}
+
+	// Next outage starts fresh at Alert 1/3
+	processCheckResult(m, st, 0, "timeout", errors.New("timeout"), t0.Add(7*time.Minute))
+	if len(*alerts) != 5 || !strings.Contains((*alerts)[4], "Alert 1/3") {
+		t.Fatalf("expected fresh Alert 1/3 on next outage, got %v", *alerts)
 	}
 }

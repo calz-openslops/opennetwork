@@ -39,6 +39,7 @@ type pingMonitorResponse struct {
 	Retries         int        `json:"retries"`
 	TimeoutSec      int        `json:"timeout_sec"`
 	Notify          bool       `json:"notify"`
+	AlertCap        int        `json:"alert_cap"`
 	Enabled         bool       `json:"enabled"`
 	Status          string     `json:"status"` // up | down | pending | paused | unknown
 	LastLatencyMs   *float64   `json:"last_latency_ms"`
@@ -114,7 +115,7 @@ func loadPingMonitors(whereID int64) ([]pingMonitorResponse, error) {
 	query := `
 		SELECT pm.id, pm.name, pm.host, pm.monitor_type, pm.docker_host, pm.docker_container,
 		       pm.group_id, COALESCE(g.name, ''), COALESCE(g.color, ''), COALESCE(g.alert_mode, ''),
-		       pm.interval_sec, pm.retries, pm.timeout_sec, pm.notify, pm.enabled
+		       pm.interval_sec, pm.retries, pm.timeout_sec, pm.notify, pm.alert_cap, pm.enabled
 		FROM ping_monitors pm
 		LEFT JOIN ping_groups g ON g.id = pm.group_id`
 	args := []interface{}{}
@@ -136,7 +137,7 @@ func loadPingMonitors(whereID int64) ([]pingMonitorResponse, error) {
 		if err := rows.Scan(
 			&m.ID, &m.Name, &m.Host, &m.MonitorType, &m.DockerHost, &m.DockerContainer,
 			&gid, &m.GroupName, &m.GroupColor, &m.GroupAlertMode,
-			&m.IntervalSec, &m.Retries, &m.TimeoutSec, &notifyInt, &enabledInt,
+			&m.IntervalSec, &m.Retries, &m.TimeoutSec, &notifyInt, &m.AlertCap, &enabledInt,
 		); err != nil {
 			continue
 		}
@@ -299,6 +300,7 @@ type pingMonitorRequest struct {
 	Retries         int    `json:"retries"`
 	TimeoutSec      int    `json:"timeout_sec"`
 	Notify          bool   `json:"notify"`
+	AlertCap        *int   `json:"alert_cap"`
 	Enabled         bool   `json:"enabled"`
 }
 
@@ -371,6 +373,10 @@ func SavePingMonitor(c *gin.Context) {
 	req.IntervalSec = clamp(req.IntervalSec, 10, 86400)
 	req.Retries = clamp(req.Retries, 0, 10)
 	req.TimeoutSec = clamp(req.TimeoutSec, 1, 30)
+	alertCap := 1
+	if req.AlertCap != nil {
+		alertCap = clamp(*req.AlertCap, 0, 100)
+	}
 
 	var groupVal interface{} = nil
 	if req.GroupID != nil && *req.GroupID > 0 {
@@ -387,10 +393,10 @@ func SavePingMonitor(c *gin.Context) {
 		res, err := db.DB.Exec(`
 			UPDATE ping_monitors
 			SET name=?, host=?, monitor_type=?, docker_host=?, docker_container=?, group_id=?,
-			    interval_sec=?, retries=?, timeout_sec=?, notify=?, enabled=?
+			    interval_sec=?, retries=?, timeout_sec=?, notify=?, alert_cap=?, enabled=?
 			WHERE id=?`,
 			req.Name, req.Host, req.MonitorType, req.DockerHost, req.DockerContainer, groupVal,
-			req.IntervalSec, req.Retries, req.TimeoutSec, boolInt(req.Notify), boolInt(req.Enabled), id)
+			req.IntervalSec, req.Retries, req.TimeoutSec, boolInt(req.Notify), alertCap, boolInt(req.Enabled), id)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update monitor"})
 			return
@@ -403,11 +409,11 @@ func SavePingMonitor(c *gin.Context) {
 		err := db.DB.QueryRow(`
 			INSERT INTO ping_monitors (
 				name, host, monitor_type, docker_host, docker_container, group_id,
-				interval_sec, retries, timeout_sec, notify, enabled
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				interval_sec, retries, timeout_sec, notify, alert_cap, enabled
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			RETURNING id`,
 			req.Name, req.Host, req.MonitorType, req.DockerHost, req.DockerContainer, groupVal,
-			req.IntervalSec, req.Retries, req.TimeoutSec, boolInt(req.Notify), boolInt(req.Enabled)).Scan(&id)
+			req.IntervalSec, req.Retries, req.TimeoutSec, boolInt(req.Notify), alertCap, boolInt(req.Enabled)).Scan(&id)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create monitor"})
 			return

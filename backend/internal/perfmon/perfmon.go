@@ -66,6 +66,7 @@ type AlertConfig struct {
 	LossThresholdPct    float64
 	JitterThresholdMs   float64
 	ConsecutiveBreaches int
+	AlertCap            int // 0 = unlimited, >= 1 = max alerts until recovered
 }
 
 type targetConfig struct {
@@ -89,6 +90,7 @@ type targetState struct {
 	cleanCount      int
 	activeAlert     string
 	alertStartedAt  time.Time
+	alertsSent      int
 }
 
 var (
@@ -368,10 +370,10 @@ func ProbeNow(id int64) error {
 	var enabledInt, notifyInt, alertDownInt int
 	err := db.DB.QueryRow(`
 		SELECT id, name, target, probe_type, interval_sec, packet_count, timeout_sec, enabled,
-		       notify, alert_on_down, latency_threshold_ms, loss_threshold_pct, jitter_threshold_ms, consecutive_breaches
+		       notify, alert_on_down, latency_threshold_ms, loss_threshold_pct, jitter_threshold_ms, consecutive_breaches, alert_cap
 		FROM perf_targets WHERE id = ?`, id).Scan(
 		&t.ID, &t.Name, &t.Target, &t.ProbeType, &t.IntervalSec, &t.PacketCount, &t.TimeoutSec, &enabledInt,
-		&notifyInt, &alertDownInt, &t.Alert.LatencyThresholdMs, &t.Alert.LossThresholdPct, &t.Alert.JitterThresholdMs, &t.Alert.ConsecutiveBreaches,
+		&notifyInt, &alertDownInt, &t.Alert.LatencyThresholdMs, &t.Alert.LossThresholdPct, &t.Alert.JitterThresholdMs, &t.Alert.ConsecutiveBreaches, &t.Alert.AlertCap,
 	)
 	if err != nil {
 		return err
@@ -407,7 +409,7 @@ func ProbeNow(id int64) error {
 func loadTargets() ([]targetConfig, error) {
 	rows, err := db.DB.Query(`
 		SELECT id, name, target, probe_type, interval_sec, packet_count, timeout_sec,
-		       notify, alert_on_down, latency_threshold_ms, loss_threshold_pct, jitter_threshold_ms, consecutive_breaches
+		       notify, alert_on_down, latency_threshold_ms, loss_threshold_pct, jitter_threshold_ms, consecutive_breaches, alert_cap
 		FROM perf_targets WHERE enabled = 1`)
 	if err != nil {
 		return nil, err
@@ -419,7 +421,7 @@ func loadTargets() ([]targetConfig, error) {
 		var notifyInt, alertDownInt int
 		if err := rows.Scan(
 			&t.ID, &t.Name, &t.Target, &t.ProbeType, &t.IntervalSec, &t.PacketCount, &t.TimeoutSec,
-			&notifyInt, &alertDownInt, &t.Alert.LatencyThresholdMs, &t.Alert.LossThresholdPct, &t.Alert.JitterThresholdMs, &t.Alert.ConsecutiveBreaches,
+			&notifyInt, &alertDownInt, &t.Alert.LatencyThresholdMs, &t.Alert.LossThresholdPct, &t.Alert.JitterThresholdMs, &t.Alert.ConsecutiveBreaches, &t.Alert.AlertCap,
 		); err != nil {
 			continue
 		}
@@ -517,6 +519,7 @@ func restoreAlertState(targetID int64, st *targetState) {
 	if err == nil && severity != "" && severity != SeverityRecovered {
 		st.activeAlert = severity
 		st.alertStartedAt = ts.UTC()
+		st.alertsSent = 1
 	} else if err != nil && err != sql.ErrNoRows {
 		log.Printf("[perfmon] failed restoring alert state for target %d: %v", targetID, err)
 	}
@@ -582,16 +585,19 @@ func evaluateAndAlert(t targetConfig, st *targetState, res ProbeResult, now time
 		reqBreaches = 1
 	}
 
+	canNotify := func() bool {
+		return t.Alert.Notify && (t.Alert.AlertCap == 0 || st.alertsSent < t.Alert.AlertCap)
+	}
+
 	if severity != "" {
 		st.cleanCount = 0
 
 		// Special case: target was DOWN and is now replying again, but still degraded
-		// (e.g., high latency / partial loss). Notify immediately so user knows it is
-		// back online instead of still thinking it is completely unreachable.
+		// (e.g., high latency / partial loss). Notify immediately unless alert cap is reached.
 		if st.activeAlert == SeverityDown && severity != SeverityDown {
 			st.activeAlert = severity
 			st.pendingSeverity = severity
-			st.breachCount = reqBreaches
+			st.breachCount = 0
 			degradedMsg := fmt.Sprintf("Back online, but %s", reason)
 
 			_, _ = db.DB.Exec(`
@@ -599,9 +605,10 @@ func evaluateAndAlert(t targetConfig, st *targetState, res ProbeResult, now time
 				VALUES (?, ?, ?, ?, ?, ?, ?)`,
 				t.ID, severity, nullableFloat(res.AvgMs), nullableFloat(res.JitterMs), res.PacketLoss, degradedMsg, now.UTC())
 
-			if t.Alert.Notify {
-				notify.Dispatch(formatPerfDegradedOnlineAlert(t, severity, reason, res, now))
-				log.Printf("[perfmon] de-escalation alert dispatched for %s (%s): down -> %s", t.Name, t.Target, severity)
+			if canNotify() {
+				st.alertsSent++
+				notify.Dispatch(formatPerfDegradedOnlineAlert(t, severity, reason, res, now) + notify.FormatCapSuffix(st.alertsSent, t.Alert.AlertCap))
+				log.Printf("[perfmon] de-escalation alert dispatched for %s (%s): down -> %s (alert #%d, cap=%d)", t.Name, t.Target, severity, st.alertsSent, t.Alert.AlertCap)
 			}
 			return
 		}
@@ -617,13 +624,23 @@ func evaluateAndAlert(t targetConfig, st *targetState, res ProbeResult, now time
 		if st.breachCount < reqBreaches {
 			return
 		}
+		// Reset cycle counter so any repeat alerts wait a full consecutive_breaches window
+		st.breachCount = 0
 
-		// Fire on new alert or escalation (e.g., high_latency -> down)
+		// Ongoing same-or-lower severity while already alerting: send capped reminder if allowed
 		if st.activeAlert != "" && severityRank(severity) <= severityRank(st.activeAlert) {
+			if canNotify() {
+				st.alertsSent++
+				notify.Dispatch(formatPerfAlert(t, severity, "", reason, res, now, 0) + notify.FormatCapSuffix(st.alertsSent, t.Alert.AlertCap))
+				log.Printf("[perfmon] repeat alert dispatched for %s (%s): %s (alert #%d, cap=%d)", t.Name, t.Target, severity, st.alertsSent, t.Alert.AlertCap)
+			}
 			return
 		}
+
+		// Fire on new alert or escalation (e.g., high_latency -> down)
 		if st.activeAlert == "" {
 			st.alertStartedAt = now
+			st.alertsSent = 0
 		}
 		st.activeAlert = severity
 
@@ -632,9 +649,10 @@ func evaluateAndAlert(t targetConfig, st *targetState, res ProbeResult, now time
 			VALUES (?, ?, ?, ?, ?, ?, ?)`,
 			t.ID, severity, nullableFloat(res.AvgMs), nullableFloat(res.JitterMs), res.PacketLoss, reason, now.UTC())
 
-		if t.Alert.Notify {
-			notify.Dispatch(formatPerfAlert(t, severity, "", reason, res, now, 0))
-			log.Printf("[perfmon] alert dispatched for %s (%s): %s - %s", t.Name, t.Target, severity, reason)
+		if canNotify() {
+			st.alertsSent++
+			notify.Dispatch(formatPerfAlert(t, severity, "", reason, res, now, 0) + notify.FormatCapSuffix(st.alertsSent, t.Alert.AlertCap))
+			log.Printf("[perfmon] alert dispatched for %s (%s): %s - %s (alert #%d, cap=%d)", t.Name, t.Target, severity, reason, st.alertsSent, t.Alert.AlertCap)
 		}
 		return
 	}
@@ -687,6 +705,7 @@ func evaluateAndAlert(t targetConfig, st *targetState, res ProbeResult, now time
 	st.activeAlert = ""
 	st.cleanCount = 0
 	st.alertStartedAt = time.Time{}
+	st.alertsSent = 0
 }
 
 func formatPerfDegradedOnlineAlert(t targetConfig, severity, reason string, res ProbeResult, now time.Time) string {

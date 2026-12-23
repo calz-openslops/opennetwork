@@ -282,18 +282,23 @@
       <div class="flex-1 min-w-0 flex flex-col">
         <router-view :key="$route.path"></router-view>
 
-        <footer class="w-full py-4 mt-auto text-center border-t border-on-border-subtle relative z-10">
-          <p class="text-xs tracking-wide text-on-subtle">
-            opennetwork &middot; a product family of
-            <a
-              href="https://openslops.com"
-              target="_blank"
-              rel="noopener noreferrer"
-              class="text-on-muted hover:text-on-primary-text transition-colors underline decoration-on-border underline-offset-2"
-            >
-              openslops.com
-            </a>
-          </p>
+        <footer class="w-full py-4 px-5 mt-auto border-t border-on-border-subtle relative z-10">
+          <div class="relative flex flex-col sm:flex-row items-center justify-center gap-1.5">
+            <p class="text-xs tracking-wide text-on-subtle text-center">
+              opennetwork &middot; a product family of
+              <a
+                href="https://openslops.com"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="text-on-muted hover:text-on-primary-text transition-colors underline decoration-on-border underline-offset-2"
+              >
+                openslops.com
+              </a>
+            </p>
+            <span class="sm:absolute sm:right-0 text-[11px] font-mono font-semibold text-on-subtle">
+              v{{ appVersion }}
+            </span>
+          </div>
         </footer>
       </div>
     </div>
@@ -352,6 +357,7 @@ const router = useRouter()
 const route = useRoute()
 const { isDark, toggleTheme } = useTheme()
 const dialog = useDialog()
+const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.2'
 
 // --- SIDEBAR OPEN / CLOSE STATE ---
 const SIDEBAR_STORAGE_KEY = 'opennetwork_sidebar_open'

@@ -120,7 +120,7 @@ import { ref, computed, onMounted } from 'vue'
 import { useDialog } from '../../composables/useDialog'
 
 const dialog = useDialog()
-const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.1'
+const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.2'
 
 const currentUserRole = ref('')
 const canEdit = computed(() => currentUserRole.value && currentUserRole.value !== 'guest')

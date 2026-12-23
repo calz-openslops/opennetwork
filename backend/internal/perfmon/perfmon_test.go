@@ -213,3 +213,54 @@ func TestPerfAlertAndRecoveryLifecycle(t *testing.T) {
 		t.Fatalf("expected immediate BACK ONLINE alert with Downtime, got %v", alerts)
 	}
 }
+
+func TestPerfAlertCapLimitsAlertsUntilRecovery(t *testing.T) {
+	if err := db.InitTestDB(); err != nil {
+		t.Fatalf("InitTestDB failed: %v", err)
+	}
+	var alerts []string
+	notify.SetTestHook(func(msg string) { alerts = append(alerts, msg) })
+	t.Cleanup(func() {
+		notify.SetTestHook(nil)
+		db.Close()
+	})
+
+	_, _ = db.DB.Exec(`INSERT INTO perf_targets (id, name, target, alert_cap) VALUES (1, 'Cloudflare DNS', '1.1.1.1', 3)`)
+
+	cfg := targetConfig{
+		ID: 1, Name: "Cloudflare DNS", Target: "1.1.1.1", ProbeType: ProbeTypeICMP,
+		Alert: AlertConfig{
+			Notify: true, AlertOnDown: true, LatencyThresholdMs: 100, ConsecutiveBreaches: 2, AlertCap: 3,
+		},
+	}
+	st := &targetState{initialized: true}
+	t0 := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+
+	healthy := ProbeResult{Success: true, AvgMs: floatPtr(12.0), JitterMs: floatPtr(1.0), PacketLoss: 0}
+	highRTT := ProbeResult{Success: true, AvgMs: floatPtr(180.0), JitterMs: floatPtr(5.0), PacketLoss: 0}
+
+	// 10 consecutive high-latency probes (5 breach cycles of 2) -> must cap at 3 alerts!
+	for i := 0; i < 10; i++ {
+		evaluateAndAlert(cfg, st, highRTT, t0.Add(time.Duration(i)*time.Minute))
+	}
+	if len(alerts) != 3 {
+		t.Fatalf("expected exactly 3 alerts for alert_cap=3, got %d: %v", len(alerts), alerts)
+	}
+	if !strings.Contains(alerts[0], "Alert 1/3") || !strings.Contains(alerts[2], "Alert 3/3") || !strings.Contains(alerts[2], "cap reached") {
+		t.Fatalf("unexpected alert cap labels: %v", alerts)
+	}
+
+	// Recover (2 clean probes) -> fires RECOVERED and resets cap
+	evaluateAndAlert(cfg, st, healthy, t0.Add(11*time.Minute))
+	evaluateAndAlert(cfg, st, healthy, t0.Add(12*time.Minute))
+	if len(alerts) != 4 || !strings.Contains(alerts[3], "RECOVERED") {
+		t.Fatalf("expected RECOVERED alert, got %v", alerts)
+	}
+
+	// Next incident fires fresh Alert 1/3
+	evaluateAndAlert(cfg, st, highRTT, t0.Add(13*time.Minute))
+	evaluateAndAlert(cfg, st, highRTT, t0.Add(14*time.Minute))
+	if len(alerts) != 5 || !strings.Contains(alerts[4], "Alert 1/3") {
+		t.Fatalf("expected fresh Alert 1/3 on new incident, got %v", alerts)
+	}
+}

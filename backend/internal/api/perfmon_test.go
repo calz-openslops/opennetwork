@@ -54,6 +54,7 @@ func TestPerfTargetsAndMetricsAnalytics(t *testing.T) {
 		"loss_threshold_pct":   20,
 		"jitter_threshold_ms":  30,
 		"consecutive_breaches": 2,
+		"alert_cap":            3,
 		"enabled":              true,
 	})
 	if w.Code != http.StatusOK {
@@ -64,7 +65,7 @@ func TestPerfTargetsAndMetricsAnalytics(t *testing.T) {
 	wList := doJSON(r, "GET", "/api/perfmon/targets", nil)
 	var list []perfTargetResponse
 	_ = json.Unmarshal(wList.Body.Bytes(), &list)
-	if len(list) != 1 || !list[0].Notify || !list[0].AlertOnDown || list[0].LatencyThresholdMs != 100 || list[0].LossThresholdPct != 20 || list[0].JitterThresholdMs != 30 || list[0].ConsecutiveBreaches != 2 {
+	if len(list) != 1 || !list[0].Notify || !list[0].AlertOnDown || list[0].LatencyThresholdMs != 100 || list[0].LossThresholdPct != 20 || list[0].JitterThresholdMs != 30 || list[0].ConsecutiveBreaches != 2 || list[0].AlertCap != 3 {
 		t.Fatalf("alert config not persisted: %+v", list)
 	}
 

@@ -486,6 +486,45 @@
                   </p>
                 </div>
               </div>
+
+              <!-- Alert Cap -->
+              <div class="pt-3 border-t border-on-border-subtle space-y-2.5">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <label class="block text-xs font-bold uppercase text-on-muted">Alert Cap (Max Alerts Until Recovered)</label>
+                    <p class="text-[11px] text-on-subtle mt-0.5">
+                      {{ (form.alert_cap ?? 1) === 0
+                        ? 'Unlimited — keeps alerting on ongoing breaches & escalations until recovered.'
+                        : (form.alert_cap ?? 1) === 1
+                          ? 'Fires once per incident, then stays silent until recovered.'
+                          : `Fires at most ${form.alert_cap} times per incident, then stays silent until recovered.` }}
+                    </p>
+                  </div>
+                  <input
+                    type="number"
+                    min="0"
+                    max="100"
+                    v-model.number="form.alert_cap"
+                    :disabled="!canEdit"
+                    class="w-20 bg-on-input border border-on-border rounded-lg p-1.5 text-sm text-on-text text-center font-mono outline-none focus:border-on-primary disabled:opacity-60"
+                  />
+                </div>
+                <div class="flex flex-wrap gap-1.5">
+                  <button
+                    v-for="cap in [1, 2, 3, 5, 0]"
+                    :key="cap"
+                    type="button"
+                    :disabled="!canEdit"
+                    @click="form.alert_cap = cap"
+                    class="px-2.5 py-1 rounded-md text-xs font-semibold border transition cursor-pointer disabled:opacity-50"
+                    :class="(form.alert_cap ?? 1) === cap
+                      ? 'bg-on-primary text-on-primary-fg border-transparent'
+                      : 'bg-on-surface text-on-muted border-on-border-subtle hover:text-on-text'"
+                  >
+                    {{ cap === 0 ? 'Unlimited' : cap === 1 ? '1× (Once)' : `${cap}×` }}
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -497,7 +536,7 @@
             <input type="checkbox" v-model="form.enabled" class="mt-0.5 w-4 h-4 accent-on-primary rounded" />
             <div>
               <span class="block text-sm font-semibold text-on-text">Enable Background Collection</span>
-              <span class="block text-xs text-on-subtle mt-0.5">Continuously record latency samples to SQLite for 7-day and 30-day analysis.</span>
+              <span class="block text-xs text-on-subtle mt-0.5">Continuously record latency samples to PostgreSQL for 7-day and 30-day analysis.</span>
             </div>
           </label>
         </form>
@@ -557,7 +596,7 @@ import AppModal from '../../components/AppModal.vue'
 const route = useRoute()
 const router = useRouter()
 const dialog = useDialog()
-const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.1'
+const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.2'
 
 const targets = ref([])
 const targetSearch = ref('')
@@ -599,6 +638,7 @@ const defaultForm = () => ({
   loss_threshold_pct: 20,
   jitter_threshold_ms: 0,
   consecutive_breaches: 2,
+  alert_cap: 1,
   enabled: true
 })
 
@@ -630,7 +670,9 @@ const alertSummaryLabel = (t) => {
   if (t.latency_threshold_ms > 0) parts.push(`>${t.latency_threshold_ms}ms`)
   if (t.loss_threshold_pct > 0) parts.push(`>${t.loss_threshold_pct}% loss`)
   if (t.jitter_threshold_ms > 0) parts.push(`>${t.jitter_threshold_ms}ms jitter`)
-  return parts.length ? `Alerts: ${parts.join(' · ')}` : 'Alerts On (no thresholds)'
+  const cap = Number.isFinite(Number(t.alert_cap)) ? Number(t.alert_cap) : 1
+  const capText = cap === 0 ? 'cap ∞' : `cap ${cap}×`
+  return parts.length ? `Alerts: ${parts.join(' · ')} (${capText})` : `Alerts On (${capText})`
 }
 
 const resetTest = () => {
@@ -688,6 +730,7 @@ const openEditTargetModal = (t) => {
     loss_threshold_pct: Number(t.loss_threshold_pct) || 0,
     jitter_threshold_ms: Number(t.jitter_threshold_ms) || 0,
     consecutive_breaches: Number(t.consecutive_breaches) || 2,
+    alert_cap: Number.isFinite(Number(t.alert_cap)) ? Number(t.alert_cap) : 1,
     enabled: t.enabled
   }
   feedbackMsg.value = ''
@@ -767,6 +810,9 @@ const saveTarget = async () => {
         loss_threshold_pct: Number(form.value.loss_threshold_pct) || 0,
         jitter_threshold_ms: Number(form.value.jitter_threshold_ms) || 0,
         consecutive_breaches: Number(form.value.consecutive_breaches) || 2,
+        alert_cap: Number.isFinite(Number(form.value.alert_cap)) && Number(form.value.alert_cap) >= 0
+          ? Math.min(100, Math.floor(Number(form.value.alert_cap)))
+          : 1,
         enabled: Boolean(form.value.enabled)
       })
     })

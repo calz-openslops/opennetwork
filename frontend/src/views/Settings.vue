@@ -60,6 +60,12 @@
             <span class="text-lg">👥</span> User Access
           </button>
 
+          <button v-if="scope === 'general'" @click="activeTab = 'security'" 
+                  class="w-full text-left px-4 py-3 rounded-xl font-semibold transition flex items-center gap-3 cursor-pointer"
+                  :class="activeTab === 'security' ? 'bg-on-primary/15 text-on-primary-text border border-on-primary/35' : 'text-on-muted hover:bg-on-hover hover:text-on-text border border-transparent'">
+            <span class="text-lg">🛡️</span> Security (2FA)
+          </button>
+
           <div class="mt-4 pt-4 border-t border-on-border-subtle px-3 flex items-center justify-between text-xs text-on-subtle">
             <span class="font-semibold">opennetwork</span>
             <span class="font-mono font-bold text-on-primary-text">v{{ appVersion }}</span>
@@ -481,6 +487,9 @@
                       <span class="w-2 h-2 rounded-full bg-on-accent"></span>
                       Recover &lt; <strong class="text-on-text">{{ rule.recovery_threshold_mbps }} Mbps</strong> for {{ rule.recovery_duration_mins }}m
                     </span>
+                    <span class="text-[11px] font-mono px-2 py-0.5 rounded bg-on-elevated border border-on-border-subtle text-on-muted">
+                      {{ (rule.alert_cap ?? 1) === 0 ? 'Cap: Unlimited' : `Cap: ${rule.alert_cap ?? 1}× until recovered` }}
+                    </span>
                   </div>
                 </div>
 
@@ -577,6 +586,43 @@
                       <span class="text-on-muted text-xs">m</span>
                     </div>
                     <textarea v-model="alertForm.recovery_template" rows="2" class="w-full bg-on-input border border-on-border rounded-lg p-2.5 text-on-text text-xs focus:border-on-primary outline-none resize-y"></textarea>
+                  </div>
+                </div>
+
+                <!-- Alert Cap -->
+                <div class="bg-on-elevated/70 border border-on-border-subtle rounded-xl p-4 space-y-2.5">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <label class="block text-xs font-bold uppercase text-on-muted">Alert Cap (Max Alerts Until Recovered)</label>
+                      <p class="text-[11px] text-on-subtle mt-0.5">
+                        {{ (alertForm.alert_cap ?? 1) === 0
+                          ? 'Unlimited — repeats every breach duration window until traffic recovers.'
+                          : (alertForm.alert_cap ?? 1) === 1
+                            ? 'Fires once when triggered, then stays silent until recovered.'
+                            : `Fires at most ${alertForm.alert_cap} times while breaching, then stays silent until recovered.` }}
+                      </p>
+                    </div>
+                    <input
+                      type="number"
+                      min="0"
+                      max="100"
+                      v-model.number="alertForm.alert_cap"
+                      class="w-20 bg-on-input border border-on-border rounded-lg p-1.5 text-sm text-on-text text-center font-mono outline-none focus:border-on-primary"
+                    />
+                  </div>
+                  <div class="flex flex-wrap gap-1.5">
+                    <button
+                      v-for="cap in [1, 2, 3, 5, 0]"
+                      :key="cap"
+                      type="button"
+                      @click="alertForm.alert_cap = cap"
+                      class="px-2.5 py-1 rounded-md text-xs font-semibold border transition cursor-pointer"
+                      :class="(alertForm.alert_cap ?? 1) === cap
+                        ? 'bg-on-primary text-on-primary-fg border-transparent'
+                        : 'bg-on-surface text-on-muted border-on-border-subtle hover:text-on-text'"
+                    >
+                      {{ cap === 0 ? 'Unlimited' : cap === 1 ? '1× (Once)' : `${cap}×` }}
+                    </button>
                   </div>
                 </div>
 
@@ -801,6 +847,7 @@
                       <th class="px-4 py-3">ID</th>
                       <th class="px-4 py-3">Username</th>
                       <th class="px-4 py-3">Role</th>
+                      <th class="px-4 py-3">2FA</th>
                       <th class="px-4 py-3 text-right">Actions</th>
                     </tr>
                   </thead>
@@ -813,8 +860,26 @@
                         <span v-if="currentUsername === user.username" class="ml-2 text-[10px] bg-on-primary/15 text-on-primary-text px-2 py-0.5 rounded uppercase font-bold tracking-wider">You</span>
                       </td>
                       <td class="px-4 py-3 uppercase text-sm tracking-wider font-bold" :class="user.role === 'admin' ? 'text-on-primary-text' : 'text-on-muted'">{{ user.role }}</td>
-                      <td class="px-4 py-3 text-right">
-                        <button v-if="canEditUser(user)" @click="openUserModal(user)" class="text-on-muted hover:text-on-primary-text mx-3 transition cursor-pointer">✏️ Edit</button>
+                      <td class="px-4 py-3">
+                        <span
+                          class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold uppercase border"
+                          :class="user.totp_enabled
+                            ? 'bg-emerald-500/15 text-emerald-500 border-emerald-500/35'
+                            : 'bg-on-elevated text-on-subtle border-on-border-subtle'"
+                        >
+                          {{ user.totp_enabled ? '2FA On' : 'Off' }}
+                        </span>
+                      </td>
+                      <td class="px-4 py-3 text-right whitespace-nowrap">
+                        <button
+                          v-if="user.totp_enabled && canEditUser(user)"
+                          @click="resetUser2FA(user)"
+                          class="text-xs font-semibold text-amber-500 hover:text-amber-400 mr-3 transition cursor-pointer"
+                          title="Reset 2FA if user lost their authenticator device"
+                        >
+                          Reset 2FA
+                        </button>
+                        <button v-if="canEditUser(user)" @click="openUserModal(user)" class="text-on-muted hover:text-on-primary-text mx-2 transition cursor-pointer">✏️ Edit</button>
                         <button v-if="canDeleteUser(user)" @click="deleteUser(user.id)" class="text-on-muted hover:text-red-500 transition cursor-pointer">🗑️</button>
                       </td>
                     </tr>
@@ -857,6 +922,10 @@
             </div>
           </div>
 
+          <div v-if="activeTab === 'security'" class="animate-fade-in space-y-6">
+            <TwoFactorPanel :username="currentUsername" @changed="fetchUsers" />
+          </div>
+
         </div>
       </div>
     </div>
@@ -867,9 +936,10 @@
 import { ref, computed, onMounted } from 'vue'
 import { useDialog } from '../composables/useDialog'
 import AppModal from '../components/AppModal.vue'
+import TwoFactorPanel from '../components/TwoFactorPanel.vue'
 
 const dialog = useDialog()
-const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.1'
+const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.2'
 
 const props = defineProps({
   // 'bandwidth' = Tool 1 settings (hosts, alert rules); 'general' = shared settings
@@ -1088,6 +1158,33 @@ const deleteUser = async (id) => {
     }
   } catch (e) {
     console.error("Delete failed:", e)
+    dialog.toast.error('Network error', 'Could not connect to backend.')
+  }
+}
+
+const resetUser2FA = async (user) => {
+  const confirmed = await dialog.confirm({
+    variant: 'warning',
+    title: `Reset 2FA for "${user.username}"?`,
+    message: `This will disable two-factor authentication and clear backup codes for "${user.username}" so they can sign in with their password again.`,
+    confirmText: 'Reset 2FA',
+    cancelText: 'Cancel'
+  })
+  if (!confirmed) return
+  try {
+    const res = await fetch(`/api/users/${user.id}/reset-2fa`, {
+      method: 'POST',
+      headers: getAuthHeadersGet()
+    })
+    const data = await res.json().catch(() => ({}))
+    if (res.ok) {
+      fetchUsers()
+      dialog.toast.success('2FA reset', `Two-factor authentication was disabled for "${user.username}".`)
+    } else {
+      dialog.toast.error('Reset failed', data.error || 'Could not reset 2FA.')
+    }
+  } catch (e) {
+    console.error("2FA reset failed:", e)
     dialog.toast.error('Network error', 'Could not connect to backend.')
   }
 }
@@ -1331,6 +1428,7 @@ const createDefaultRule = () => ({
   recovery_threshold_mbps: 5, 
   recovery_duration_mins: 5,
   recovery_template: '✅ RECOVERY: [DEVICE] port [PORT] has calmed down to [SPEED] Mbps.',
+  alert_cap: 1,
   enabled: true, 
   is_default: false
 })
@@ -1378,6 +1476,7 @@ const openEditAlertModal = async (index) => {
   editingAlertIndex.value = index
   alertForm.value = {
     ...rule,
+    alert_cap: Number.isFinite(Number(rule.alert_cap)) ? Number(rule.alert_cap) : 1,
     ports: Array.isArray(rule.ports) && rule.ports.length ? [...rule.ports] : ['']
   }
   if (alertForm.value.host_id) {
@@ -1390,6 +1489,9 @@ const saveAlertRuleModal = async () => {
   const nextRules = globalAlerts.value.map(r => ({ ...r, ports: [...(r.ports || [])] }))
   const cleanRule = {
     ...alertForm.value,
+    alert_cap: Number.isFinite(Number(alertForm.value.alert_cap)) && Number(alertForm.value.alert_cap) >= 0
+      ? Math.min(100, Math.floor(Number(alertForm.value.alert_cap)))
+      : 1,
     ports: (alertForm.value.ports || []).filter(Boolean)
   }
   if (!cleanRule.ports.length) cleanRule.ports = ['']
@@ -1615,9 +1717,13 @@ const triggerManualPurge = async () => {
 onMounted(async () => {
   await loadUserContext()
   if (props.scope === 'general') {
-    fetchWebhooksSettings()
-    fetchDbSettings()
-    if (currentUserRole.value !== 'guest') fetchUsers()
+    if (currentUserRole.value === 'guest') {
+      activeTab.value = 'security'
+    } else {
+      fetchWebhooksSettings()
+      fetchDbSettings()
+      fetchUsers()
+    }
   } else {
     fetchHosts()
     fetchAllAlerts()

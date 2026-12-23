@@ -6,15 +6,17 @@ import (
 	"net/http"
 	"opennetwork/internal/db"
 	"opennetwork/internal/models"
+	"opennetwork/internal/poller"
 
 	"github.com/gin-gonic/gin"
 )
 
-// GetAlertRules fetches all rules from SQLite and sends them to Vue
+// GetAlertRules fetches all rules from PostgreSQL and sends them to Vue
 func GetAlertRules(c *gin.Context) {
 	rows, err := db.DB.Query(`
-		SELECT id, host_id, port, direction, alert_threshold_mbps, alert_duration_mins, 
-			   alert_template, recovery_threshold_mbps, recovery_duration_mins, recovery_template, enabled 
+		SELECT id, host_id, port, direction, alert_threshold_mbps, alert_duration_mins,
+		       alert_template, recovery_threshold_mbps, recovery_duration_mins, recovery_template,
+		       alert_cap, enabled
 		FROM alert_rules`)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch alert rules"})
@@ -26,20 +28,21 @@ func GetAlertRules(c *gin.Context) {
 	for rows.Next() {
 		var r models.AlertRule
 		var enabledInt int
-		var portsJSON string // We will extract the JSON string from the DB here
-		
+		var portsJSON string
+
 		err := rows.Scan(
 			&r.ID, &r.HostID, &portsJSON, &r.Direction, &r.AlertThresholdMbps, &r.AlertDurationMins,
-			&r.AlertTemplate, &r.RecoveryThresholdMbps, &r.RecoveryDurationMins, &r.RecoveryTemplate, &enabledInt,
+			&r.AlertTemplate, &r.RecoveryThresholdMbps, &r.RecoveryDurationMins, &r.RecoveryTemplate,
+			&r.AlertCap, &enabledInt,
 		)
 		if err != nil {
 			log.Printf("Row scan error: %v", err)
 			continue
 		}
-		
+
 		// Unmarshal the string back into the Go string slice
 		json.Unmarshal([]byte(portsJSON), &r.Ports)
-		
+
 		r.Enabled = enabledInt == 1
 		rules = append(rules, r)
 	}
@@ -75,9 +78,10 @@ func SaveAlertRules(c *gin.Context) {
 
 	stmt, err := tx.Prepare(`
 		INSERT INTO alert_rules (
-			host_id, port, direction, alert_threshold_mbps, alert_duration_mins, 
-			alert_template, recovery_threshold_mbps, recovery_duration_mins, recovery_template, enabled
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+			host_id, port, direction, alert_threshold_mbps, alert_duration_mins,
+			alert_template, recovery_threshold_mbps, recovery_duration_mins, recovery_template,
+			alert_cap, enabled
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		tx.Rollback()
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to prepare statement"})
@@ -90,13 +94,14 @@ func SaveAlertRules(c *gin.Context) {
 		if r.Enabled {
 			enabledInt = 1
 		}
+		alertCap := clamp(r.AlertCap, 0, 100)
 
-		// Marshal the array back into a JSON string for SQLite
 		portsJSON, _ := json.Marshal(r.Ports)
 
 		_, err = stmt.Exec(
 			r.HostID, string(portsJSON), r.Direction, r.AlertThresholdMbps, r.AlertDurationMins,
-			r.AlertTemplate, r.RecoveryThresholdMbps, r.RecoveryDurationMins, r.RecoveryTemplate, enabledInt,
+			r.AlertTemplate, r.RecoveryThresholdMbps, r.RecoveryDurationMins, r.RecoveryTemplate,
+			alertCap, enabledInt,
 		)
 		if err != nil {
 			tx.Rollback()
@@ -107,5 +112,6 @@ func SaveAlertRules(c *gin.Context) {
 	}
 
 	tx.Commit()
+	poller.ResetAlertTracker()
 	c.JSON(http.StatusOK, gin.H{"message": "Alert rules saved successfully"})
 }

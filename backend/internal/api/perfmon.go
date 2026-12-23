@@ -34,6 +34,7 @@ type perfTargetResponse struct {
 	LossThresholdPct    float64  `json:"loss_threshold_pct"`
 	JitterThresholdMs   float64  `json:"jitter_threshold_ms"`
 	ConsecutiveBreaches int      `json:"consecutive_breaches"`
+	AlertCap            int      `json:"alert_cap"`
 	ActiveAlert         string   `json:"active_alert"` // "" | down | packet_loss | high_latency | high_jitter
 	Enabled             bool     `json:"enabled"`
 	Status              string   `json:"status"` // up | degraded | down | paused | unknown
@@ -67,6 +68,7 @@ type perfTargetRequest struct {
 	LossThresholdPct    float64 `json:"loss_threshold_pct"`
 	JitterThresholdMs   float64 `json:"jitter_threshold_ms"`
 	ConsecutiveBreaches int     `json:"consecutive_breaches"`
+	AlertCap            *int    `json:"alert_cap"`
 	Enabled             bool    `json:"enabled"`
 }
 
@@ -340,7 +342,7 @@ func GetPerfTargets(c *gin.Context) {
 	rows, err := db.DB.Query(`
 		SELECT id, name, target, probe_type, COALESCE(color, '#38bdf8'),
 		       interval_sec, packet_count, timeout_sec,
-		       notify, alert_on_down, latency_threshold_ms, loss_threshold_pct, jitter_threshold_ms, consecutive_breaches,
+		       notify, alert_on_down, latency_threshold_ms, loss_threshold_pct, jitter_threshold_ms, consecutive_breaches, alert_cap,
 		       enabled
 		FROM perf_targets
 		ORDER BY LOWER(name) ASC`)
@@ -356,7 +358,7 @@ func GetPerfTargets(c *gin.Context) {
 		if err := rows.Scan(
 			&t.ID, &t.Name, &t.Target, &t.ProbeType, &t.Color,
 			&t.IntervalSec, &t.PacketCount, &t.TimeoutSec,
-			&notifyInt, &alertDownInt, &t.LatencyThresholdMs, &t.LossThresholdPct, &t.JitterThresholdMs, &t.ConsecutiveBreaches,
+			&notifyInt, &alertDownInt, &t.LatencyThresholdMs, &t.LossThresholdPct, &t.JitterThresholdMs, &t.ConsecutiveBreaches, &t.AlertCap,
 			&enabledInt,
 		); err != nil {
 			continue
@@ -499,18 +501,22 @@ func SavePerfTarget(c *gin.Context) {
 	if req.JitterThresholdMs < 0 {
 		req.JitterThresholdMs = 0
 	}
+	alertCap := 1
+	if req.AlertCap != nil {
+		alertCap = clamp(*req.AlertCap, 0, 100)
+	}
 
 	id := req.ID
 	if id > 0 {
 		res, err := db.DB.Exec(`
 			UPDATE perf_targets
 			SET name=?, target=?, probe_type=?, color=?, interval_sec=?, packet_count=?, timeout_sec=?,
-			    notify=?, alert_on_down=?, latency_threshold_ms=?, loss_threshold_pct=?, jitter_threshold_ms=?, consecutive_breaches=?,
+			    notify=?, alert_on_down=?, latency_threshold_ms=?, loss_threshold_pct=?, jitter_threshold_ms=?, consecutive_breaches=?, alert_cap=?,
 			    enabled=?
 			WHERE id=?`,
 			req.Name, req.Target, req.ProbeType, req.Color,
 			req.IntervalSec, req.PacketCount, req.TimeoutSec,
-			boolInt(req.Notify), boolInt(req.AlertOnDown), req.LatencyThresholdMs, req.LossThresholdPct, req.JitterThresholdMs, req.ConsecutiveBreaches,
+			boolInt(req.Notify), boolInt(req.AlertOnDown), req.LatencyThresholdMs, req.LossThresholdPct, req.JitterThresholdMs, req.ConsecutiveBreaches, alertCap,
 			boolInt(req.Enabled), id)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update target"})
@@ -524,13 +530,13 @@ func SavePerfTarget(c *gin.Context) {
 		err := db.DB.QueryRow(`
 			INSERT INTO perf_targets (
 				name, target, probe_type, color, interval_sec, packet_count, timeout_sec,
-				notify, alert_on_down, latency_threshold_ms, loss_threshold_pct, jitter_threshold_ms, consecutive_breaches,
+				notify, alert_on_down, latency_threshold_ms, loss_threshold_pct, jitter_threshold_ms, consecutive_breaches, alert_cap,
 				enabled
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			RETURNING id`,
 			req.Name, req.Target, req.ProbeType, req.Color,
 			req.IntervalSec, req.PacketCount, req.TimeoutSec,
-			boolInt(req.Notify), boolInt(req.AlertOnDown), req.LatencyThresholdMs, req.LossThresholdPct, req.JitterThresholdMs, req.ConsecutiveBreaches,
+			boolInt(req.Notify), boolInt(req.AlertOnDown), req.LatencyThresholdMs, req.LossThresholdPct, req.JitterThresholdMs, req.ConsecutiveBreaches, alertCap,
 			boolInt(req.Enabled)).Scan(&id)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create target"})
